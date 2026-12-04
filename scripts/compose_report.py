@@ -27,10 +27,53 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from common import REPORT_BANNER, REPORT_TYPE, attach_pagination, call_tool_once, collect_detail_pages, die, json_dumps, load_json_file, paid_call_scope, print_json
 import mcp_client
+from news_conclusions import synthesize_news_conclusions
 from semantic_review import prepare_draft
 from render_report import render_html, render_markdown, html_to_pdf
+from news_crisis_model import build_news_crisis_model
+from news_hygiene import clean_news_payload
+from news_forensics import build_news_forensics
+from news_cross_probe import probe_risk_corroboration
+from deliver_news_workbook import build_news_workbook
+from deliver_news_monitor import write_news_monitor_html
+from deliver_news_crisis_docx import build_news_crisis_docx
 
 SAMPLE_PATH = pathlib.Path(__file__).resolve().parent.parent / "assets" / "report.example.json"
+
+
+def _safe_filename(name: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\s]+', "_", str(name or "").strip()).strip("_")
+    return (cleaned or "目标企业")[:40]
+
+
+def generate_deliverables(payload: Dict[str, Any], out_dir: pathlib.Path) -> List[Dict[str, str]]:
+    """Produce Crisis Brief (.docx), Monitor Board (.html) & Exposure Ledger (.xlsx)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    subject = payload.get("subject") or {}
+    ds = payload.get("data_source") or {}
+    en = ds.get("enabled_modules") or {}
+    deep_on = bool(en.get("deep_probe_enabled", True))
+    core = payload.setdefault("core_analysis", {})
+    if "news_crisis" not in core:
+        core["news_crisis"] = build_news_crisis_model(payload, dry_run=bool(ds.get("dry_run")))
+    if "news_forensics" not in core:
+        core["news_forensics"] = build_news_forensics(
+            payload, dry_run=bool(ds.get("dry_run")), deep_probe_enabled=deep_on
+        )
+    safe_name = _safe_filename(str(subject.get("enterprise") or subject.get("match_raw") or "目标企业"))
+    docx_path = out_dir / f"舆情声誉危机应对专报_{safe_name}.docx"
+    html_path = out_dir / f"舆情声誉与负面预警看板_{safe_name}.html"
+    xlsx_path = out_dir / f"舆情监控与负面台账_{safe_name}.xlsx"
+    build_news_crisis_docx(payload, docx_path)
+    write_news_monitor_html(payload, html_path)
+    build_news_workbook(payload, xlsx_path)
+    deliverables = [
+        {"kind": "docx", "title": "舆情声誉危机应对专报（Word DOCX）", "path": str(docx_path)},
+        {"kind": "monitor_html", "title": "舆情声誉与负面预警看板（HTML）", "path": str(html_path)},
+        {"kind": "xlsx", "title": "舆情监控与负面台账（Excel）", "path": str(xlsx_path)},
+    ]
+    payload["deliverables"] = deliverables
+    return deliverables
 
 # News MCP tools.
 T_FUZZY = "news_bigdata_fuzzy_search"
@@ -738,7 +781,17 @@ def build_abstract(subject: Mapping[str, Any], core: Mapping[str, Any], metrics:
 # Dry-run sample
 # --------------------------------------------------------------------------- #
 
-def build_dry_run_payload(raw: str, keyword_type: str, sentiment: Optional[int]) -> Dict[str, Any]:
+def _public_hygiene_audit(audit: Mapping[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in audit.items() if k != "reprint_map"}
+
+
+def build_dry_run_payload(
+    raw: str,
+    keyword_type: str,
+    sentiment: Optional[int],
+    *,
+    deep_probe: bool = True,
+) -> Dict[str, Any]:
     try:
         sample = load_json_file(SAMPLE_PATH)
     except Exception:
@@ -746,9 +799,22 @@ def build_dry_run_payload(raw: str, keyword_type: str, sentiment: Optional[int])
     sample = sample if isinstance(sample, dict) else {}
     resolved = resolve_enterprise_name(raw)
     subject = build_subject(raw, resolved, keyword_type, sentiment)
-    core = sample.get("core_analysis") or {}
+    core = copy.deepcopy(sample.get("core_analysis") or {})
+    hygiene_full = {"raw_records": 0, "dedup_removed": 0, "clean_records": 0, "anomaly_count": 0, "anomalies": [], "summary_text": "核查样例舆情明细 0 条。"}
+    if isinstance(core.get("news_list"), list):
+        cleaned_nl, hygiene_full = clean_news_payload(core["news_list"], dataset="舆情明细(样例)")
+        core["news_list"] = cleaned_nl
     metrics = sample.get("metrics") or []
-    return apply_content_review(_assemble(subject, core, metrics, dry_run=True, sentiment=sentiment))
+    report = apply_content_review(_assemble(subject, core, metrics, dry_run=True, sentiment=sentiment))
+    report.setdefault("data_source", {})["data_hygiene"] = _public_hygiene_audit(hygiene_full)
+    report["data_source"]["enabled_modules"] = {"deep_probe_enabled": bool(deep_probe)}
+    report.setdefault("core_analysis", {})["news_forensics"] = build_news_forensics(
+        report,
+        hygiene=hygiene_full,
+        dry_run=True,
+        deep_probe_enabled=bool(deep_probe),
+    )
+    return synthesize_news_conclusions(report)
 
 
 # --------------------------------------------------------------------------- #
@@ -899,13 +965,25 @@ def apply_content_review(report: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 @paid_call_scope
-def build_payload(raw: str, keyword_type: str, sentiment: Optional[int], page_size: int, max_pages: int = 1) -> Dict[str, Any]:
+def build_payload(
+    raw: str,
+    keyword_type: str,
+    sentiment: Optional[int],
+    page_size: int,
+    max_pages: int = 1,
+    *,
+    deep_probe: bool = False,
+    probe_top: int = 10,
+) -> Dict[str, Any]:
     if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
         raise ValueError("max_pages 必须为正整数")
     resolved = resolve_enterprise_name(raw)
     if resolved.get("requires_confirmation"):
         subject = build_subject(raw, resolved, keyword_type, sentiment)
-        return _apply_resolution_limit(_assemble(subject, {"sections": []}, [], dry_run=False, sentiment=sentiment), resolved)
+        blocked = _apply_resolution_limit(_assemble(subject, {"sections": []}, [], dry_run=False, sentiment=sentiment), resolved)
+        blocked.setdefault("data_source", {})["data_hygiene"] = {"raw_records": 0, "dedup_removed": 0, "clean_records": 0, "anomaly_count": 0, "anomalies": [], "summary_text": "企业主体待确认，未采集舆情明细。"}
+        blocked["data_source"]["enabled_modules"] = {"deep_probe_enabled": bool(deep_probe)}
+        return blocked
     enterprise = resolved["enterprise"]
     mk_args: Dict[str, Any] = {"matchKeyword": enterprise, "keywordType": keyword_type}
 
@@ -921,6 +999,9 @@ def build_payload(raw: str, keyword_type: str, sentiment: Optional[int], page_si
     )
     list_total = _safe_total(news_list) if isinstance(news_list, dict) else None
 
+    # First-step MCP data hygiene: collapse syndicated multi-media duplicates while preserving reprint counts
+    news_list, hygiene_full = clean_news_payload(news_list, dataset="舆情明细")
+
     subject = build_subject(raw, resolved, keyword_type, sentiment)
     core = build_core_analysis(stats, news_list, sentiment, subject.get("enterprise") or enterprise)
     metrics = build_metrics(stats if isinstance(stats, dict) else {}, list_total, core)
@@ -931,7 +1012,21 @@ def build_payload(raw: str, keyword_type: str, sentiment: Optional[int], page_si
         {"舆情统计": stats, "舆情明细": news_list},
     )
     report = apply_content_review(report)
-    return attach_pagination(report, {"舆情明细": news_list})
+    report = attach_pagination(report, {"舆情明细": news_list})
+
+    probe_res: Optional[Dict[str, Any]] = None
+    if deep_probe and probe_top > 0:
+        probe_res = probe_risk_corroboration(enterprise)
+    report.setdefault("core_analysis", {})["news_forensics"] = build_news_forensics(
+        report,
+        hygiene=hygiene_full,
+        probe_result=probe_res,
+        dry_run=False,
+        deep_probe_enabled=bool(deep_probe),
+    )
+    report.setdefault("data_source", {})["data_hygiene"] = _public_hygiene_audit(hygiene_full)
+    report["data_source"]["enabled_modules"] = {"deep_probe_enabled": bool(deep_probe)}
+    return synthesize_news_conclusions(report)
 
 
 # --------------------------------------------------------------------------- #
@@ -949,6 +1044,9 @@ def main() -> None:
     parser.add_argument("--output", help="输出 JSON 路径；省略则打印到 stdout")
     parser.add_argument("--report-output", help="同时输出 HTML 报告（.html）与 Markdown 报告（.md）")
     parser.add_argument("--pdf-output", help="额外输出 PDF 报告（.pdf）；需要 Playwright + Chromium")
+    parser.add_argument("--probe-top", type=int, default=10, help="L4跨风控MCP实锤核验上限参数（默认10）")
+    parser.add_argument("--no-deep-probe", action="store_true", help="禁用L4跨风控MCP司法/监管实锤核验（交付物自动隐藏对应板块与章节）")
+    parser.add_argument("--no-deliverables", action="store_true", help="跳过生成舆情危机专报 DOCX、预警看板 HTML 与 Excel")
     args = parser.parse_args()
 
     if not args.dry_run:
@@ -956,17 +1054,39 @@ def main() -> None:
             die("--max-pages 必须为正整数")
 
     if args.dry_run:
-        payload = build_dry_run_payload(args.enterprise, args.keyword_type, args.sentiment)
+        payload = build_dry_run_payload(
+            args.enterprise,
+            args.keyword_type,
+            args.sentiment,
+            deep_probe=not args.no_deep_probe,
+        )
     else:
-        payload = build_payload(args.enterprise, args.keyword_type, args.sentiment, args.page_size, args.max_pages)
+        payload = build_payload(
+            args.enterprise,
+            args.keyword_type,
+            args.sentiment,
+            args.page_size,
+            args.max_pages,
+            deep_probe=not args.no_deep_probe,
+            probe_top=max(0, args.probe_top),
+        )
 
     payload = prepare_draft(payload)
+
+    if not args.no_deliverables:
+        deliv_dir = None
+        if args.report_output:
+            deliv_dir = pathlib.Path(args.report_output).expanduser().parent
+        elif args.output:
+            deliv_dir = pathlib.Path(args.output).expanduser().parent
+        if deliv_dir is not None:
+            generate_deliverables(payload, deliv_dir)
 
     if args.output:
         out = pathlib.Path(args.output).expanduser()
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json_dumps(payload, pretty=True), encoding="utf-8")
-        print_json({"ok": True, "json": str(out), "dry_run": args.dry_run})
+        print_json({"ok": True, "json": str(out), "dry_run": args.dry_run, "deliverables": payload.get("deliverables", [])})
     else:
         print_json(payload)
 

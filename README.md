@@ -156,6 +156,20 @@ python scripts/compose_report.py \
 
 HTML 打开时先显示生成期内嵌的静态 SVG 图表，无需 JavaScript；允许 JavaScript 时再以 ECharts 增强 tooltip、图例等交互，交互失败仍保留静态图表。静态优先渲染不保证会剥离 SVG / 图片或只展示 HTML 源码的平台能显示图表。
 
+<!-- DOMAIN_DELIVERABLES_README_DOC -->
+### 领域原生交付物（Multi-Format Deliverables）
+
+除标准 `report.html` / `report.md` / `report.json` 外，默认还在同一输出目录自动生成贴合本领域工作流的高价值交付件：
+
+| 文件 | 说明 |
+| --- | --- |
+| `舆情声誉危机应对专报_<主体>.docx` | 3 章舆情危机应对专报（负面声量严守概览 / 负面优先核查清单 / 传播渠道与关联实体应对口径），通过 OOXML Schema 校验 |
+| `舆情监控与负面台账_<主体>.xlsx` | 3-Sheet 舆情台账（舆情监控总览 / 情绪趋势与媒体来源 / 负面与全量舆情台账） |
+| `舆情声誉与负面预警看板_<主体>.html` | 纯离线交互舆情预警看板（情绪趋势/媒体来源 + 负面原文过滤 + 静态 `<svg>` 保底），零外部 CDN |
+
+- 依赖扩展：`openpyxl`、`python-docx`；可在命令行附加 `--no-deliverables` 仅输出基础 HTML/MD/JSON。
+- **核验与边界**：负面舆情计数与原文标题严格原样保留，严禁用正面报道量平滑、加权或抵消负面预警。
+
 ### 重渲染已有 JSON
 
 不重新调用 MCP，直接从已有 JSON 重渲染：

@@ -118,3 +118,16 @@ python scripts/render_report.py --input output/news.json --output output/news.md
 返回：JSON 路径、HTML 路径、Markdown 路径，以及企业全称映射与数据口径摘要。
 
 审校复核：完整保留有来源的摘要句子及采集层“数据缺口／主体解析受阻”提示；重审不得引用 `/core_analysis/ai_normalization` 等既有 AI 视图作为原始证据。HTML 与 Markdown 应使用一致的样本数量、趋势顺序及数据列，单元格中的竖线和换行不得破坏表格结构。
+
+<!-- DOMAIN_DELIVERABLES_REFOUT_DOC -->
+## 领域原生交付物契约
+
+除统一骨架报告外，`compose_*.py` 在 `prepare_draft()` 后与 `review_report.py` 在 `apply_review()` 后均会在同目录触发领域交付物渲染，并将元数据写入顶层 `deliverables` 列表（每项含 `kind` / `path` / `title`）：
+
+- **`舆情声誉危机应对专报_<主体>.docx`**（`deliverables[].kind = "`docx`"`）：3 章舆情危机应对专报（负面声量严守概览 / 负面优先核查清单 / 传播渠道与关联实体应对口径），通过 OOXML Schema 校验。
+- **`舆情监控与负面台账_<主体>.xlsx`**（`deliverables[].kind = "`xlsx`"`）：3-Sheet 舆情台账（舆情监控总览 / 情绪趋势与媒体来源 / 负面与全量舆情台账）。
+- **`舆情声誉与负面预警看板_<主体>.html`**（`deliverables[].kind = "`monitor_html`"`）：纯离线交互舆情预警看板（情绪趋势/媒体来源 + 负面原文过滤 + 静态 `<svg>` 保底），零外部 CDN。
+
+- **开关与依赖**：需安装 `openpyxl`、`python-docx`（及本机 Node.js 用于静态 SVG 预渲染）；支持 `--no-deliverables` 抑制交付件写入。
+- **离线与空值保底**：所有 Office 产物需通过 OOXML Schema 校验；所有 HTML 交付物零外部 CDN，稀疏/空数据回退渲染真实证据覆盖率仪表盘 `<svg>`，不编造业务数值。
+- **领域防幻觉底线**：负面舆情计数与原文标题严格原样保留，严禁用正面报道量平滑、加权或抵消负面预警。
