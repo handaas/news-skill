@@ -244,12 +244,12 @@ def build_news_crisis_docx(payload: Mapping[str, Any], output_path: str | pathli
         corr = forensics.get("risk_corroboration") or {}
         _add_section_heading(
             doc,
-            "四、跨风控 MCP 司法与监管实锤核验（舆论噪音 vs 司法实锤）",
+            "四、司法与监管实锤交叉核验（舆论噪音 vs 司法实锤）",
             f"核验结论：{corr.get('verdict', '-')} — {corr.get('summary', '')}",
         )
         _add_styled_table(
             doc,
-            ["风控核验维度", "跨风控 MCP 检出事实", "与舆情侧交叉比对"],
+            ["风控核验维度", "司法与监管检出事实", "与舆情侧交叉比对"],
             [[m["dimension"], m["risk_fact"], m["news_cross_check"]] for m in (corr.get("matrix") or [])],
             col_widths_cm=[4.2, 6.2, 6.6],
         )

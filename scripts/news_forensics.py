@@ -103,7 +103,7 @@ def _build_corroboration(
     if sx or xg or ex or pen or anom:
         if neg_count > 0:
             verdict = "司法/监管实锤共振"
-            note = f"负面舆情与跨风控 MCP 检出的硬性风险记录（{'、'.join(hard_hits)}）存在交集，建议法务与公关联动核验具体案号与整改状态。"
+            note = f"负面舆情与司法/监管维度检出的硬性风险记录（{'、'.join(hard_hits)}）存在交集，建议法务与公关联动核验具体案号与整改状态。"
         else:
             verdict = "静默风险（舆情低但风控有实锤）"
             note = f"当前媒体负面样本较少，但风控侧已检出 {'、'.join(hard_hits)}，存在潜在舆情发酵隐患。"
@@ -112,10 +112,10 @@ def _build_corroboration(
         note = f"风控侧检出普通诉讼程序记录（开庭 {kt} / 裁判文书 {ws}），暂未见失信/限高/行政处罚红线。"
     elif neg_count > 0:
         verdict = "偏舆论噪音（暂未检出司法/行政实锤）"
-        note = "存在负面报道样本，但跨风控 MCP 暂未检出被执行、失信、限高、行政处罚或经营异常记录；需人工核对原文判断是否为市场争议或自媒体放大。"
+        note = "存在负面报道样本，但司法与监管维度暂未检出被执行、失信、限高、行政处罚或经营异常记录；需人工核对原文判断是否为市场争议或自媒体放大。"
     else:
         verdict = "舆情与风控均未见红线"
-        note = "当前样本内负面舆情与跨风控 MCP 均未检出重大司法或监管异常线索。"
+        note = "当前样本内负面舆情与司法/监管维度均未检出重大异常线索。"
 
     matrix = [
         {"dimension": "上游风控评分 / 等级", "risk_fact": f"{probe.get('risk_score', '-')} / {probe.get('risk_level', '-')}", "news_cross_check": f"负面样本 {neg_count} 篇（单列未平滑）"},
@@ -254,7 +254,7 @@ def build_news_forensics(
     if not deep_probe_enabled:
         corroboration: Dict[str, Any] = {}
     elif probe_result is not None:
-        corroboration = _build_corroboration(probe_result, neg_unique_titles, topic_neg) if probe_result.get("probed") else {"verdict": "风控MCP未返回", "summary": "跨风控 MCP 暂不可用，请检查连接后重试。", "hard_hits": [], "matrix": [], "probe": dict(probe_result)}
+        corroboration = _build_corroboration(probe_result, neg_unique_titles, topic_neg) if probe_result.get("probed") else {"verdict": "暂未返回风控对照", "summary": "司法与监管对照数据暂未返回，建议稍后复核。", "hard_hits": [], "matrix": [], "probe": dict(probe_result)}
     elif dry_run:
         corroboration = _build_corroboration(_build_dry_run_risk_probe(enterprise), neg_unique_titles, topic_neg)
     else:

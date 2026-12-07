@@ -136,7 +136,7 @@ def build_news_workbook(payload: Mapping[str, Any], output_path: str | pathlib.P
     kpi_rows.append(["L3 月度危机拐点", f"{fk.get('spike_months', 0)} 个月", (forensics.get("volatility") or {}).get("status", "-")])
     if deep_on:
         corr = forensics.get("risk_corroboration") or {}
-        kpi_rows.append(["L4 司法/监管实锤核验", corr.get("verdict", "-"), corr.get("summary", "跨企业风险 MCP 核验")])
+        kpi_rows.append(["L4 司法/监管实锤核验", corr.get("verdict", "-"), corr.get("summary", "司法与监管实锤核验")])
     r = _table(ws1, r + 1, ["指标名称", "当前值", "口径说明"], kpi_rows, [24, 24, 58], wrap_cols={3})
     ws1.cell(r, 1, "二、公关边界与洞察依据").font = _SEC_FONT
     _table(
@@ -195,22 +195,22 @@ def build_news_workbook(payload: Mapping[str, Any], output_path: str | pathlib.P
 
     # Sheet 4 (Opt-in): L4 跨风控 MCP 司法监管实锤核验 — skipped completely when --no-deep-probe
     if deep_on:
-        ws4 = wb.create_sheet("跨MCP司法监管实锤核验")
+        ws4 = wb.create_sheet("司法监管实锤核验(L4)")
         corr = forensics.get("risk_corroboration") or {}
         r4 = _banner(
             ws4,
             3,
-            f"{model['subject_name']} · L4 跨企业风险 MCP 核验（舆论噪音 vs 司法/监管实锤）",
+            f"{model['subject_name']} · L4 司法与监管实锤核验（舆论噪音 vs 司法/监管实锤）",
             f"核验结论：{corr.get('verdict', '-')} ｜ {corr.get('summary', '')}",
         )
         m_rows = [[x["dimension"], x["risk_fact"], x["news_cross_check"]] for x in (corr.get("matrix") or [])]
         r4 = _table(
             ws4, r4,
-            ["风控核验维度", "跨风控 MCP 检出事实", "与舆情侧交叉比对"],
+            ["风控核验维度", "司法与监管检出事实", "与舆情侧交叉比对"],
             m_rows,
             [28, 44, 48],
             wrap_cols={2, 3},
-            empty_msg="已开启跨风控 MCP 核验，暂未获取到对照记录。",
+            empty_msg="已完成司法与监管交叉核验，暂未检出对照记录。",
         )
         probe_obj = corr.get("probe") or {}
         pen_samples = list(probe_obj.get("penalties_samples") or [])

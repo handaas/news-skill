@@ -100,7 +100,7 @@ def render_news_monitor_html(payload: Mapping[str, Any]) -> str:
     kpis.append({"label": "L3 负面转载放大", "value": str(fk.get("reprint_amplification", "-")), "hint": f"危机拐点 {fk.get('spike_months', 0)} 个月 ｜ 议题：{fk.get('top_sensitive_topic', '-')}"})
     if deep_on:
         corr = forensics.get("risk_corroboration") or {}
-        kpis.append({"label": "L4 舆论 vs 司法核验", "value": str(corr.get("verdict", "-")), "hint": "跨企业风险 MCP 司法/处罚实锤对照"})
+        kpis.append({"label": "L4 舆论 vs 司法核验", "value": str(corr.get("verdict", "-")), "hint": "司法与行政处罚实锤对照"})
     kpi_html = "".join(
         f'<div class="kpi"><div class="kl">{_esc(k["label"])}</div>'
         f'<div class="kv">{_esc(k["value"])}</div>'
@@ -108,7 +108,7 @@ def render_news_monitor_html(payload: Mapping[str, Any]) -> str:
         for k in kpis
     )
     disc_html = '<div class="notice">' + "".join(f'<div>• {_esc(d)}</div>' for d in model.get("disclosures") or []) + "</div>"
-    hygiene_bar = f'<div class="hygiene-bar"><strong>MCP 首步数据质检（同题转载归并）：</strong>{_esc(hygiene_text)}</div>' if hygiene_text else ""
+    hygiene_bar = f'<div class="hygiene-bar"><strong>首步数据核查（同题转载归并）：</strong>{_esc(hygiene_text)}</div>' if hygiene_text else ""
 
     # L3 Forensics Card: Topic Taxonomy + Negative Clusters + Crisis Spikes
     tax_trs = "".join(
@@ -142,9 +142,9 @@ def render_news_monitor_html(payload: Mapping[str, Any]) -> str:
         )
         l4_html = (
             '<div class="card">'
-            f'<div class="panel-title">L4 跨风控 MCP 核验：{_esc(corr.get("verdict", "司法/监管实锤对照"))}</div>'
+            f'<div class="panel-title">L4 司法与监管实锤核验：{_esc(corr.get("verdict", "司法/监管实锤对照"))}</div>'
             f'<p style="margin:0 0 10px 0;font-size:12.5px;color:var(--muted);">{_esc(corr.get("summary", ""))}</p>'
-            '<table><thead><tr><th>风控核验维度</th><th>跨风控 MCP 检出事实</th><th>与舆情侧交叉比对</th></tr></thead>'
+            '<table><thead><tr><th>风控核验维度</th><th>司法与监管检出事实</th><th>与舆情侧交叉比对</th></tr></thead>'
             f'<tbody>{m_trs or "<tr><td colspan=3 style=color:#64748b;>已核验目标主体，暂未检出风控对照记录。</td></tr>"}</tbody></table>'
             '</div>'
         )
