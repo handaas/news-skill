@@ -105,7 +105,7 @@ def _pagination_gate(report: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _detail_conf(sample_n: int, gate: Mapping[str, Any], *, is_stats: bool = False, is_l4: bool = False) -> Tuple[str, float]:
     if is_l4:
-        return "高置信(跨源核验)", 1.0
+        return "高置信(多维交叉核验)", 1.0
     if is_stats:
         return "高置信(全量统计)", 0.95
     trunc = gate.get("truncated") or []
@@ -113,7 +113,7 @@ def _detail_conf(sample_n: int, gate: Mapping[str, Any], *, is_stats: bool = Fal
         return f"中置信(样本{sample_n}条)", 0.85
     if trunc and sample_n > 0:
         lbl, f, t = trunc[0]
-        return f"样本观察({f}/{t}条，建议--max-pages 5)", 0.68
+        return f"样本观察({f}/{t}条，可扩样复核)", 0.68
     if sample_n > 0:
         return f"样本观察(样本{sample_n}条)", 0.72
     return "线索观察(待补采)", 0.60
@@ -216,7 +216,7 @@ def _apply_conclusions(
             extra_bits.append(consolidated_limit_note)
         if gate["small_truncated"]:
             lbl, f, t = gate["truncated"][0]
-            gate_txt = f"采样边界提示：{lbl}当前仅采集 {f}/{t} 条，明细级规律标注为「样本观察」，如需全量统计请使用 --max-pages 5 或更高预算。"
+            gate_txt = f"采样边界提示：{lbl}当前仅采集 {f}/{t} 条，明细级规律标注为「样本观察」，如需全量统计可扩大分页采样范围复核。"
             if "采样边界提示" not in str(caliber.get("limit") or ""):
                 extra_bits.append(gate_txt)
         if extra_bits:
@@ -239,7 +239,7 @@ def _extract_findings(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
         conf, cs = _detail_conf(neg_r, gate)
         top_c = f"，首位议题「{clusters[0].get('topic')}」（{clusters[0].get('unique_articles', 0)} 篇独立报道）" if clusters else ""
         out.append(_mk(
-            "高关注" if neg_u >= 10 else "中关注", conf, cs, "L3负面事件去重聚类与转载放大",
+            "高关注" if neg_u >= 10 else "中关注", conf, cs, "负面事件去重聚类与转载放大",
             f"负面舆情 {neg_r} 条经同题归并后对应 {neg_u} 个独立标题（转载放大 {amp}x）{top_c}",
             f"共聚类 {len(clusters)} 个负面专题方向，防止将同题转载误判为多起独立危机",
             "按独立事件簇制定 PR 回应口径，优先处置高转载倍数与司法/违约类负面议题",
@@ -251,9 +251,9 @@ def _extract_findings(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
         headline = f"{rc.get('verdict', '司法交叉核验')}：{str(rc.get('summary') or '')[:120]}"
         out.append(_mk(
             "高关注" if any(k in headline for k in ("实锤", "共振", "高")) else "中关注",
-            conf, cs, "L4司法监管实锤交叉核验",
+            conf, cs, "司法监管实锤交叉核验",
             headline,
-            "跨 enterprise-risk-mcp 核对负面舆情是否伴随真实失信/限高/行政处罚记录",
+            "交叉比对企业司法与监管公开记录，核对负面舆情是否伴随真实失信/限高/行政处罚记录",
             "对有司法实锤支撑的舆情立即升级风控处置，对无司法记录的纯情绪噪音按公关口径分级应对",
         ))
     return out

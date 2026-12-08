@@ -13,6 +13,7 @@ from openpyxl.utils import get_column_letter
 
 from news_crisis_model import build_news_crisis_model
 from news_forensics import build_news_forensics
+from v2_visual_kit import sanitize_scope_copy
 
 
 _NAVY_FILL = PatternFill("solid", fgColor="FF0B3768")
@@ -129,21 +130,21 @@ def build_news_workbook(payload: Mapping[str, Any], output_path: str | pathlib.P
     ws1.title = "舆情监控总览"
     sub1 = f"预警判定：{model['alert_level']} | 生成时间：{model['generated_at']}" + (f" | 质检：{hygiene_text}" if hygiene_text else "")
     r = _banner(ws1, 3, f"{model['subject_name']} · 舆情声誉监控与预警总览", sub1)
-    ws1.cell(r, 1, "一、关键情感计数与 L3/L4 核验指标（负面原值严格单列）").font = _SEC_FONT
+    ws1.cell(r, 1, "一、关键情感计数与核心核验指标（负面原值严格单列）").font = _SEC_FONT
     fk = forensics.get("summary_kpis") or {}
     kpi_rows = [[k["label"], k["value"], k["hint"]] for k in model["kpis"]]
-    kpi_rows.append(["L3 负面转载放大倍数", fk.get("reprint_amplification", "-"), f"负面主题聚类 {fk.get('neg_clusters', 0)} 组，首敏感议题：{fk.get('top_sensitive_topic', '-')}"])
-    kpi_rows.append(["L3 月度危机拐点", f"{fk.get('spike_months', 0)} 个月", (forensics.get("volatility") or {}).get("status", "-")])
+    kpi_rows.append(["负面转载放大倍数", fk.get("reprint_amplification", "-"), f"负面主题聚类 {fk.get('neg_clusters', 0)} 组，首敏感议题：{fk.get('top_sensitive_topic', '-')}"])
+    kpi_rows.append(["月度危机拐点", f"{fk.get('spike_months', 0)} 个月", (forensics.get("volatility") or {}).get("status", "-")])
     if deep_on:
         corr = forensics.get("risk_corroboration") or {}
-        kpi_rows.append(["L4 司法/监管实锤核验", corr.get("verdict", "-"), corr.get("summary", "司法与监管实锤核验")])
+        kpi_rows.append(["司法/监管实锤核验", corr.get("verdict", "-"), corr.get("summary", "司法与监管实锤核验")])
     r = _table(ws1, r + 1, ["指标名称", "当前值", "口径说明"], kpi_rows, [24, 24, 58], wrap_cols={3})
     ws1.cell(r, 1, "二、公关边界与洞察依据").font = _SEC_FONT
     _table(
         ws1, r + 1,
         ["监控维度", "事实依据", "舆情口径提示"],
-        [["边界说明", d, "严格保留原始负面条目"] for d in model["disclosures"]]
-        + [[i.get("feature"), i.get("evidence"), i.get("interpretation")] for i in model["insights"]],
+        [["边界说明", sanitize_scope_copy(d), "严格保留原始负面条目"] for d in model["disclosures"]]
+        + [[sanitize_scope_copy(i.get("feature")), sanitize_scope_copy(i.get("evidence")), sanitize_scope_copy(i.get("interpretation"))] for i in model["insights"]],
         [22, 46, 50],
         wrap_cols={2, 3},
     )
@@ -152,13 +153,13 @@ def build_news_workbook(payload: Mapping[str, Any], output_path: str | pathlib.P
     # Sheet 2: 情绪趋势与敏感议题
     ws2 = wb.create_sheet("情绪趋势与敏感议题")
     r2 = _banner(ws2, 6, f"{model['subject_name']} · 月度波动拐点、敏感议题分类与转载放大分析", "正面与负面走势严格分列，不净额相减")
-    ws2.cell(r2, 1, "一、敏感议题分类矩阵（L3 负面暴露拆解）").font = _SEC_FONT
+    ws2.cell(r2, 1, "一、敏感议题分类矩阵（负面暴露拆解）").font = _SEC_FONT
     tax_rows = [[t["topic"], t["total_count"], t["negative_count"], t["neg_ratio_display"]] for t in (forensics.get("topic_taxonomy") or [])]
     r2 = _table(ws2, r2 + 1, ["敏感议题类别", "样本报道总数", "负面报道数", "负面占比参考"], tax_rows, [24, 16, 16, 18], center_cols={2, 3, 4})
 
     neg_clusters = list(forensics.get("negative_clusters") or [])
     if neg_clusters:
-        ws2.cell(r2, 1, "二、负面事件聚类与通稿转载放大（L3）").font = _SEC_FONT
+        ws2.cell(r2, 1, "二、负面事件聚类与通稿转载放大").font = _SEC_FONT
         c_rows = [[c["topic"], c["unique_articles"], c["total_mentions"], f"{c['amplification_factor']}x", c["lead_headline"], c["lead_sources"]] for c in neg_clusters]
         r2 = _table(ws2, r2 + 1, ["负面主题", "独立标题数", "含转载总声量", "放大倍数", "代表负面标题", "传播媒体"], c_rows, [20, 12, 14, 12, 38, 28], wrap_cols={5, 6}, center_cols={2, 3, 4})
 
@@ -193,15 +194,15 @@ def build_news_workbook(payload: Mapping[str, Any], output_path: str | pathlib.P
     )
     ws3.freeze_panes = "A5"
 
-    # Sheet 4 (Opt-in): L4 跨风控 MCP 司法监管实锤核验 — skipped completely when --no-deep-probe
+    # Sheet 4 (Opt-in): 司法监管实锤核验 — skipped completely when --no-deep-probe
     if deep_on:
-        ws4 = wb.create_sheet("司法监管实锤核验(L4)")
+        ws4 = wb.create_sheet("司法监管实锤核验")
         corr = forensics.get("risk_corroboration") or {}
         r4 = _banner(
             ws4,
             3,
-            f"{model['subject_name']} · L4 司法与监管实锤核验（舆论噪音 vs 司法/监管实锤）",
-            f"核验结论：{corr.get('verdict', '-')} ｜ {corr.get('summary', '')}",
+            f"{model['subject_name']} · 司法与监管实锤核验（舆论噪音 vs 司法/监管实锤）",
+            f"核验结论：{corr.get('verdict', '-')} ｜ {sanitize_scope_copy(corr.get('summary', ''))}",
         )
         m_rows = [[x["dimension"], x["risk_fact"], x["news_cross_check"]] for x in (corr.get("matrix") or [])]
         r4 = _table(

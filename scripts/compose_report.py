@@ -45,7 +45,7 @@ from news_hygiene import clean_news_payload
 from news_forensics import build_news_forensics
 from news_cross_probe import probe_risk_corroboration
 from deliver_news_workbook import build_news_workbook
-from deliver_news_monitor import write_news_monitor_html
+from deliver_news_monitor import render_news_monitor_html, write_news_monitor_html
 from deliver_news_crisis_docx import build_news_crisis_docx
 
 SAMPLE_PATH = pathlib.Path(__file__).resolve().parent.parent / "assets" / "report.example.json"
@@ -74,8 +74,9 @@ def generate_deliverables(payload: Dict[str, Any], out_dir: pathlib.Path) -> Lis
     docx_path = out_dir / f"舆情声誉危机应对专报_{safe_name}.docx"
     html_path = out_dir / f"舆情声誉与负面预警看板_{safe_name}.html"
     xlsx_path = out_dir / f"舆情监控与负面台账_{safe_name}.xlsx"
-    build_news_crisis_docx(payload, docx_path)
-    write_news_monitor_html(payload, html_path)
+    monitor_html = render_news_monitor_html(payload)
+    html_path.write_text(monitor_html, encoding="utf-8")
+    build_news_crisis_docx(payload, docx_path, cockpit_html=monitor_html)
     build_news_workbook(payload, xlsx_path)
     deliverables = [
         {"kind": "docx", "title": "舆情声誉危机应对专报（Word DOCX）", "path": str(docx_path)},

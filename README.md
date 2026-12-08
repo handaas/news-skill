@@ -1,49 +1,52 @@
-# 企业舆情监测与危机应对专报 Skill（`news-skill` V2）
+# 企业舆情监测与声誉风险核查（`news-skill`）
 
-> 基于 HandaaS 公开企业大数据 MCP，采用 **V2 高质量交付物驱动架构**，输出**单一旗舰双态 HTML（交互看板 + 原生 A4 打印/PDF）+ 领域原生 Office（.xlsx/.docx/.pptx）+ IM 决策速报 + `data.json`**，全面适配 Antigravity、WorkBuddy、Claude Code、Codex 与 Cursor。
+面向公关、风控与合规团队，统计企业全网新闻声量、情感占比、月度趋势与敏感议题，并对照公开司法与行政处罚记录，输出舆情监测看板、A4 PDF 报告、带封面与统计图的 Word 声誉专报、Excel 舆情台账、文字速报与 `data.json`。
 
 ## 一句话安装
 
 ```bash
 pip install -r news-skill/requirements.txt
-# （可选）配置远端 MCP 专属环境变量；未配置时自动连接本地 handaas-mcp-server
+
+# （可选）配置远端舆情 MCP 服务地址与令牌；未配置时自动连接本地 handaas-mcp-server
 export NEWS_MCP_URL="https://mcp.handaas.com/news/news_bigdata"
 export NEWS_MCP_TOKEN="<你的专属令牌>"
 ```
 
+> **令牌安全提示**：专属 `NEWS_MCP_TOKEN` 由你妥善保管，仅通过受控环境变量或客户端密钥设置注入，请勿写入 URL、代码仓库、日志或对话记录中，如发生泄露请立即轮换。
 
-> **令牌安全提示**：专属 `*_MCP_TOKEN` 由你妥善保管，仅通过受控环境变量或客户端密钥设置注入，请勿写入 URL、代码仓库、日志或对话记录中，如发生泄露请立即轮换。
-## 快速上手
+## 使用方法
 
-### 1. 离线样例 5 秒验通（不消耗 MCP 额度）
+### 1. 离线样例快速验证（不消耗接口额度）
 
 ```bash
 python3 news-skill/scripts/collect_data.py \
-  --enterprise "示例科技有限公司" --dry-run \
+  --enterprise "示例科技有限公司" \
+  --dry-run \
   --output-dir news-skill/output/v2/dry_demo \
   --build
 ```
 
-### 2. 真实分析三步闭环（含出版级 A4 PDF）
+### 2. 真实企业舆情监测（含 PDF 与 Word 专报）
 
 ```bash
-# Step 1: 采集、清洗与建模
 python3 news-skill/scripts/collect_data.py \
   --enterprise "<企业全称>" \
   --max-pages 1 \
-  --output news-skill/output/v2/case1/data.json
-
-# Step 2 (可选): 宿主 AI 基于 data.json 写入 ai_insights.json
-
-# Step 3: 一键编译全套 V2 交付物 + 质量门禁（--pdf 同步导出 A4 PDF）
-python3 news-skill/scripts/build_deliverables.py \
-  --input news-skill/output/v2/case1/data.json \
-  --output-dir news-skill/output/v2/case1 \
-  --pdf
+  --output-dir news-skill/output/v2/news_case \
+  --build --pdf
 ```
 
-### 3. 交付质量门禁复检
+### 3. 交付质量检查
 
 ```bash
-python3 news-skill/scripts/verify_gate.py --dir news-skill/output/v2/case1
+python3 news-skill/scripts/verify_gate.py \
+  --dir news-skill/output/v2/news_case
 ```
+
+## 输出文件
+
+- `舆情监控预警看板_<企业>.html` / `.pdf`：含情感分布、月度声量趋势与敏感议题图表。
+- `舆情声誉危机应对专报_<企业>.docx`：含独立单页封面、执行摘要与嵌入式高清统计图。
+- `舆情监控与负面台账_<企业>.xlsx`：4 张工作表（监控总览、趋势与敏感议题、负面与全量台账、司法监管实锤核验）。
+- `舆情危机速报_<企业>.md`：精简结论与核心指标表。
+- `data.json`：结构化清洗数据包。

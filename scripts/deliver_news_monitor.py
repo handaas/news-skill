@@ -10,10 +10,11 @@ from typing import Any, Dict, List, Mapping
 from news_crisis_model import build_news_crisis_model
 from news_forensics import build_news_forensics
 from static_charts import embed_static_charts
+from v2_visual_kit import sanitize_scope_copy
 
 
 def _esc(val: Any) -> str:
-    return html.escape("" if val is None else str(val), quote=True)
+    return html.escape("" if val is None else sanitize_scope_copy(val), quote=True)
 
 
 def _chart_block(title: str, chart_type: str, spec: Dict[str, Any]) -> str:
@@ -82,7 +83,23 @@ def render_news_monitor_html(payload: Mapping[str, Any]) -> str:
                 {"type": "bar", "orient": "h", "names": [s["source"][:16] for s in top_s], "values": [s["count"] for s in top_s]},
             )
         )
-    if not charts:
+    tax_list = list(forensics.get("topic_taxonomy") or [])
+    if tax_list:
+        top_t = tax_list[:8][::-1]
+        has_neg = any(int(t.get("negative_count") or 0) > 0 for t in top_t)
+        charts.append(
+            _chart_block(
+                "敏感议题负面报道分布" if has_neg else "热点议题报道分布",
+                "bar",
+                {
+                    "type": "bar",
+                    "orient": "h",
+                    "names": [str(t.get("topic") or "-")[:16] for t in top_t],
+                    "values": [int(t.get("negative_count") or 0) if has_neg else int(t.get("total_count") or 0) for t in top_t],
+                },
+            )
+        )
+    if len(charts) < 2:
         qr = ds.get("quality_report") or {}
         cov = int(qr.get("coverage_pct") or 0)
         pop, tot = qr.get("populated_sections", 0), qr.get("total_sections", 0)
@@ -97,10 +114,10 @@ def render_news_monitor_html(payload: Mapping[str, Any]) -> str:
 
     fk = forensics.get("summary_kpis") or {}
     kpis = list(model.get("kpis") or [])
-    kpis.append({"label": "L3 负面转载放大", "value": str(fk.get("reprint_amplification", "-")), "hint": f"危机拐点 {fk.get('spike_months', 0)} 个月 ｜ 议题：{fk.get('top_sensitive_topic', '-')}"})
+    kpis.append({"label": "负面转载放大", "value": str(fk.get("reprint_amplification", "-")), "hint": f"危机拐点 {fk.get('spike_months', 0)} 个月 ｜ 议题：{fk.get('top_sensitive_topic', '-')}"})
     if deep_on:
         corr = forensics.get("risk_corroboration") or {}
-        kpis.append({"label": "L4 舆论 vs 司法核验", "value": str(corr.get("verdict", "-")), "hint": "司法与行政处罚实锤对照"})
+        kpis.append({"label": "舆论 vs 司法核验", "value": str(corr.get("verdict", "-")), "hint": "司法与行政处罚实锤对照"})
     kpi_html = "".join(
         f'<div class="kpi"><div class="kl">{_esc(k["label"])}</div>'
         f'<div class="kv">{_esc(k["value"])}</div>'
@@ -124,7 +141,7 @@ def render_news_monitor_html(payload: Mapping[str, Any]) -> str:
     ) or '<span class="badge">月度负面波动平稳，暂未检出尖峰拐点</span>'
     l3_html = (
         '<div class="card">'
-        '<div class="panel-title">L3 敏感议题拆解、负面转载放大与月度危机拐点</div>'
+        '<div class="panel-title">敏感议题拆解、负面转载放大与月度危机拐点</div>'
         f'<div style="margin-bottom:10px;">{spike_badges}</div>'
         '<table><thead><tr><th>敏感议题分类</th><th>报道数</th><th>负面条数</th><th>负面占比参考</th></tr></thead>'
         f'<tbody>{tax_trs or "<tr><td colspan=4 style=color:#64748b;>暂无样本议题分布。</td></tr>"}</tbody></table>'
@@ -142,7 +159,7 @@ def render_news_monitor_html(payload: Mapping[str, Any]) -> str:
         )
         l4_html = (
             '<div class="card">'
-            f'<div class="panel-title">L4 司法与监管实锤核验：{_esc(corr.get("verdict", "司法/监管实锤对照"))}</div>'
+            f'<div class="panel-title">司法与监管实锤核验：{_esc(corr.get("verdict", "司法/监管实锤对照"))}</div>'
             f'<p style="margin:0 0 10px 0;font-size:12.5px;color:var(--muted);">{_esc(corr.get("summary", ""))}</p>'
             '<table><thead><tr><th>风控核验维度</th><th>司法与监管检出事实</th><th>与舆情侧交叉比对</th></tr></thead>'
             f'<tbody>{m_trs or "<tr><td colspan=3 style=color:#64748b;>已核验目标主体，暂未检出风控对照记录。</td></tr>"}</tbody></table>'
