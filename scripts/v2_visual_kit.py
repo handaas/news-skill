@@ -13,16 +13,220 @@ import tempfile
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 DOMAIN_NAME = '企业舆情监测与危机应对专报'
-DOMAIN_REF_BASIS = '公开新闻媒体报道、企业舆情情感极性与事件标签、同题转载传播声量统计，以及跨司法与行政监管记录的实锤核验。'
-BRIEF_PREFIX = '舆情危机速报'
+DOMAIN_REF_BASIS = '公开媒体报道、同题转载记录、公开司法文书和行政监管公示。'
+BRIEF_PREFIX = '舆情速报'
 LAYOUT_MODE = 'standard'
 
-DOMAIN_GLOSSARY: List[Tuple[str, str]] = [('同题转载折叠与精确声量', '自动将多家媒体转发的同一事件归并为单一事件卡，同时保留真实转载媒体数，避免把 1 件事重复算成 20 条负面。'), ('负面事件聚类', '按债务违约、产品质量、高管变动、劳资纠纷、监管处罚等主题聚类，精准定位声誉风险核心引爆点。'), ('司法/监管实锤核验', '将高热负面舆情与公开司法被执行、行政处罚记录交叉印证，区分“已坐实监管实锤”与“未证实市场传闻”。'), ('情感极性分布', '直观对比正面、中性与负面舆情占比及时间演进，判断舆情是单点突发还是持续发酵。'), ('危情 Word 专报联动', '同步产出危机应对备忘录 `.docx` 与舆情实锤 Excel 台账，便于公关与管理层快速拍板。'), ('媒体公开边界', '仅覆盖公网公开新闻与主流资讯渠道，闭环社群与非公开内参不在收录范围。')]
+NEWS_RECORD_LIMIT = '报道与同类公开记录按主体、议题和时间并列展示。是否涉及同一事项，需核对案号或文书编号、当事方及日期。'
+
+DOMAIN_GLOSSARY: List[Tuple[str, str]] = [
+    ('同题转载归并', '按标题归并同题转载，同时保留转载数。'),
+    ('负面报道主题', '按债务、产品质量、高管变动、劳资纠纷和监管处罚等主题归类。'),
+    ('司法与监管记录对照', NEWS_RECORD_LIMIT),
+    ('报道情感分类', '按正面、中性、负面和未分类分列。'),
+    ('负面报道数', '按来源披露的负面统计单独列示。'),
+    ('媒体范围', '收录公开新闻和资讯。'),
+]
+
+# Archived reports are inputs to the same builder as recent collections.
+_NEWS_COPY_REPLACEMENTS = (
+    ('本专报严格保留原始负面舆情计数（绝不以正面声量净额抵消），供公关危机应对、法务与风控研判参考。', '负面报道按来源披露的数量单独统计。报告也列出可供查阅的司法与监管记录。'),
+    ('大型消费与制造企业常伴随大量知识产权维权与常规商事诉讼，阅读涉诉量时应结合原被告角色与当前执行红线综合研判。', '解读涉诉量时，可查阅案由和当事人角色，区分主动维权、商事纠纷与执行事项。'),
+    ('多品牌风控时效分层底数对标', '各品牌近期及历史司法与监管记录'),
+    ('实质风控底数时效分层对标（当前近12月 vs 历史）', '各品牌当前、近期及历史公开记录'),
+    ('实质风控底数时效分层对标（当前存续/近12月 vs 历史已结）', '各品牌当前、近期及历史公开记录'),
+    ('实质风控底数时效分层对标', '各品牌公开记录对照'),
+    ('严格区分当前存续/近12个月红线与12个月前历史记录。', '分列当前存续或近12个月新增的记录，以及12个月前的历史记录。'),
+    ('核心竞争研判摘要', '主要发现'),
+    ('核心研判结论与处置建议', '主要发现及核查事项'),
+    ('多品牌声誉与风控对标研判', '多品牌报道与公开记录对照'),
+    ('风险时效分层研判（当前存续/近12个月 vs 历史已结）', '司法与监管记录（当前存续、近12个月新增及历史）'),
+    ('风险时效分层研判（当前存续/近12月 vs 历史已结）', '司法与监管记录（当前存续、近12个月新增及历史）'),
+    ('风险时效分层研判（窗口切分点', '司法与监管记录（统计起始日'),
+    ('风控核验维度', '公开记录类型'),
+    ('当前存续 / 近12月风控事实', '当前存续或近12个月内的公开记录'),
+    ('当前存续/近12月风控事实', '当前存续或近12个月内的公开记录'),
+    ('司法执行红线（失信 / 限高 / 被执行）', '司法执行（失信、限高、被执行）'),
+    ('执行红线（失信/限高/被执行）', '司法执行（失信、限高、被执行）'),
+    ('当前近12月执行红线', '当前失信、限高及近期执行'),
+    ('当前存续/近12月执行红线', '当前失信、限高及近期执行'),
+    ('当前/历史风控红线', '当前或近期记录 / 历史样本'),
+    ('当前近12月红线 / 历史红线', '当前或近期记录 / 历史样本'),
+    ('当前红线/历史红线', '当前或近期记录 / 历史样本'),
+    ('当前/近12月红线(失信/限高/被执行/处罚/异常)', '当前或近12个月内的失信、限高、被执行、处罚及异常记录'),
+    ('历史>12月红线样本(被执行/处罚/已移出异常)', '12个月前的被执行、处罚及已移出异常样本'),
+    ('当前近12月红线与历史已结记录清晰剥离', '执行、处罚及经营异常按时间分列'),
+    ('经当前存续/近12个月 vs 历史已结双轨切分，', '按是否仍在列及披露日期分列。'),
+    ('，避免将陈年历史执行误判为当前信用危机', ''),
+    ('统一以近12个月为切分点，严格区分当前存续/近12个月新增红线与12个月前历史陈案，避免历史旧记录误导当前品牌信用评估。', '以近12个月为统计窗口，分别列出当前仍有效或近期新增的司法与监管记录，以及12个月前的历史记录。'),
+    ('风险时效分层纪律：严格按当前存续/近12个月与12个月前/已移出切分司法与监管记录，历史陈案不与当前履约红线混同；正面声量绝不用于冲抵负面计数。', '按日期及在列状态区分当前与历史司法、监管记录。负面报道数量单独列示。'),
+    ('当前近12月红线风险', '当前或近期的执行、处罚及异常记录'),
+    ('历史>12月红线样本', '12个月前的执行、处罚及异常样本'),
+    ('存在部分品牌当前存续/近12月红线风险', '部分品牌查到当前存续或近12个月内的执行、处罚或经营异常记录'),
+    ('当前红线高危', '有当前或近期的执行、处罚或经营异常记录'),
+    ('当前/近12月红线', '当前或近12个月内的执行、处罚及异常记录'),
+    ('当前近12月红线', '当前或近12个月内的执行、处罚及异常记录'),
+    ('历史红线样本', '历史执行、处罚及异常样本'),
+    ('司法与监管记录近12个月时效双轨切分', '司法与监管记录的统计时段'),
+    ('时效双轨切分口径：', '统计时段：'),
+    ('风险时效双轨结论', '按时间查看公开记录'),
+    ('当前风险与历史记录', '当前或近期记录与历史记录'),
+    ('当前存续/近12个月 vs 历史已结风控双轨切分', '公开记录按是否在列及日期分类'),
+    ('风控时效双轨分层', '公开记录的统计时段'),
+    ('公开风控时效切分（切分点 ', '公开记录（统计起始日 '),
+    ('风控时效切分窗口', '统计时段'),
+    ('法务核查近12月执行案号 · 公关澄清非主体直指传闻', '核对执行案号及报道所涉当事方'),
+    ('建议（1）法务/风控优先核查近12月被执行案号的执行标的、履约进度与和解状态，评估授信或签约付款节奏', '可按案号核对近期执行事项的标的、履行状态及和解情况'),
+    ('（2）公关对「未见同类记录或仅提及」类报道（如参股企业或行业综述误关联）准备事实澄清口径，避免媒体误读放大。', '可查阅相关报道原文，核对当事方及公开来源。'),
+    ('时效分层风控代表证据样本（当前近12月优先置顶）', '当前或近12个月内的公开记录样本'),
+    ('法务与风控团队', '经办人员'),
+    ('结合公开司法、行政处罚与经营异常名录，核验各品牌负面舆情背后的实质风控支撑。', '分别列出各品牌的负面报道及公开司法、行政处罚与经营异常记录。'),
+    ('核心决策研判', '主要发现'),
+    ('核心核验研判', '核查摘要'),
+    ('核心研判', '主要发现'),
+    ('综合研判', '核查结果'),
+    ('研判维度', '核查事项'),
+    ('审慎研判', '核对'),
+    ('趋势研判', '趋势判断'),
+    ('公开风控记录', '公开司法与监管记录'),
+    ('企业风控公示实采', '企业司法与监管公示'),
+    ('风控时效分层', '近期与历史记录'),
+    ('风控对照', '公开记录'),
+    ('风控底数', '公开记录'),
+    ('当前声誉风险研判', '当前公开记录'),
+    ('司法与监管记录核对总研判', '司法与监管记录核查摘要'),
+    ('公开风控库', '公开司法记录'),
+    ('执行或处罚红线', '执行或处罚记录'),
+    ('偏舆论噪音', '未找到同类记录的报道'),
+    ('当前清洁 · 仅存历史记录（近12月无新增实质风险，历史风险已过窗口或已移出）', '本次仅查到历史记录'),
+    ('低风险清洁（当前及历史公开维度均未见异常或涉诉记录）', '本次查询未见所列司法或监管记录'),
+    ('高风险关注（存在当前存续或近12月实质红线风险）', '当前存续或近12个月内有执行、处罚或经营异常记录'),
+    ('高度警惕（存在多条负面舆情）', '负面报道较多，建议优先复核'),
+    ('持续跟踪（存在负面记录）', '已收录负面报道'),
+    ('常规观测（统计口径未见负面条数）', '本次样本未见负面报道'),
+    ('负面舆情与当前存续/近12个月硬性风险实锤（', '样本中有负面报道。该企业另有当前存续或近12个月内的记录（'),
+    ('）形成共振，需法务与公关立即联动核查具体案号、执行标的与履约处置进展', '）。是否涉及同一事项，需核对案号或文书编号、当事方及日期'),
+    ('对当前存续及近12月实锤共振议题立即升级风控与法务处置，对历史陈案及无实锤噪音按常规公关口径分级应对', '核对报道所涉当事方、案号或文书编号、日期，再决定要跟进的具体事项'),
+    ('辅助精准媒体沟通与澄清', '便于核对报道来源和传播情况'),
+    ('成功剥离', '归类'),
+    ('非实质噪音与关联方伴随报道', '未见同类记录或仅提及该企业的报道'),
+    ('近12月常规涉诉印证：', '该主体同期公开记录：'),
+    ('近12月司法执行实锤共振：', '该主体同期公开记录：'),
+    ('近12月监管合规实锤共振：', '该主体公开记录：'),
+    ('涉及目标企业（系关联方或行业综述伴随提及）', '在标题和摘要中未指向目标企业'),
+    ('当前实质风险实锤共振（需立即法务/风控介入）', '有当前公开记录，建议核对报道所涉事项'),
+    ('当前存续硬性风险叠加局部噪音（以司法实锤为基准）', '存在当前公开记录，报道与记录的关系待核对'),
+    ('红线当前清洁·存在近12月常规涉诉动态', '近12个月查到一般涉诉记录'),
+    ('当前实质清洁·仅存历史已结记录与媒体旧闻', '本次仅查到历史记录与历史报道'),
+    ('偏舆论噪音·公开司法与监管全面清洁', '本次查询未找到同类公开记录'),
+    ('当前司法/监管实锤共振（近12月高危）', '有负面报道，也查到当前或近期司法与监管记录'),
+    ('当前静默实锤风险（舆情低但近12月有红线）', '未检出独立负面报道，但查到当前或近期公开记录'),
+    ('近12月一般涉诉动态（红线维度当前清洁）', '近12个月查到一般涉诉记录'),
+    ('仅存历史已结记录（近12月实质清洁）', '本次只查到历史记录'),
+    ('偏舆论噪音（未检出司法/监管实锤）', '有负面报道，暂未查到同类公开记录'),
+    ('舆情与风控均清洁', '本次样本未见负面报道或所查异常记录'),
+    ('当前实锤共振（高危红线）', '有当前或近期执行、失信或限高记录'),
+    ('仅存历史陈案（近12月清洁）', '仅查到12个月前的执行记录'),
+    ('清洁（无执行记录）', '本次未查到执行记录'),
+    ('当前监管处罚实锤', '近12个月有行政处罚记录'),
+    ('历史已结处罚（近12月清洁）', '仅查到12个月前的处罚记录'),
+    ('监管处罚清洁（相关负面多系关联方/噪音）', '本次未查到该主体的处罚记录'),
+    ('当前在列经营异常（高危）', '有当前在列经营异常记录'),
+    ('历史已移出（当前清洁）', '仅查到已移出的经营异常记录'),
+    ('工商异常清洁', '本次未查到经营异常记录'),
+    ('资金履约与执行压力共振', '有债务相关报道及近期执行记录'),
+    ('未见资金违约实锤', '本次未查到可对应的资金违约记录'),
+    ('当前实锤共振', '有当前或近期同类记录'),
+    ('涉诉动态印证', '同期有一般涉诉记录'),
+    ('历史已结参考', '历史报道参考'),
+    ('偏舆论噪音/误标', '未见同类记录或仅提及'),
+    ('近12月有司法支撑合计', '前两类合计'),
+    ('主体直指、近12个月且对应当前司法/监管红线实锤', '报道涉及该主体，另查到当前或近期同类记录。同一事项需逐条核对。'),
+    ('主体直指、近12个月且伴随常规开庭/文书/公告', '报道涉及该主体，同期另有开庭公告、裁判文书或法院公告。'),
+    ('精准定性', '供逐项核对'),
+    ('负面舆情严格置顶且不平滑 | 离线自包含', '负面报道单独统计'),
+    ('可直接用于公关危机应对与风控会商', '供核查报道来源与公开记录'),
+    ('公关噪音与关联误标剥离', '未找到同类记录的报道'),
+    ('分级处置与核查建议', '后续核查建议'),
+    ('剥离噪音与历史旧闻', '待核查报道及历史报道'),
+    ('剥离噪音误标 / 历史参考', '未见同类记录或仅提及 / 历史参考'),
+    ('噪音与误标占比', '未见同类记录或仅提及的样本占比'),
+    ('噪音剥离', '报道分类'),
+    ('负面舆情实锤核验', '负面报道与公开记录对照'),
+    ('实锤核验', '公开记录核对'),
+    ('实锤交叉核验', '公开记录对照'),
+    ('实锤对照', '公开记录对照'),
+    ('风控实锤', '司法与监管记录'),
+    ('监管实锤', '监管记录'),
+    ('司法实锤', '司法记录'),
+    ('无实锤噪音', '未查到同类记录的报道'),
+    ('高危红线', '优先核查'),
+    ('实锤共振', '同期有公开记录'),
+    ('涉诉印证', '同期有涉诉记录'),
+    ('当前实锤', '当前或近期同类记录'),
+    ('实锤', '公开记录'),
+    ('闭环社群', '非公开社群'),
+    ('核验独立负面样本', '去重后负面报道样本'),
+    ('负面原值严格单列', '负面报道数单独统计'),
+    ('负面原值单列', '负面报道数单独统计'),
+    ('共现不等于控股/供应证实，同题转载需追溯首发媒体。', '报道同时提到的企业宜分别核对其角色。转载报道可追溯至首发来源。'),
+    ('完整保留全部高清情感、月度走势与媒体分布图谱及负面明细清单', '汇总情感分类、月度走势、报道来源和负面报道样本'),
+    ('快速锁定需要法务跟进的真实风险报道', '查找需进一步核对的报道'),
+    ('红线当前清洁·常规涉诉', '近12个月查到一般涉诉记录'),
+    ('红线清洁·一般涉诉动态', '查到一般涉诉记录'),
+    ('当前清洁·仅存历史记录', '本次只查到历史记录'),
+    ('当前与历史均清洁', '本次未查到所列记录'),
+    ('各对标品牌当前红线维度均清洁（仅含近12月常规涉诉及历史已结记录）', '各对标品牌仅查到近期一般涉诉或历史记录'),
+    ('形成实质印证', '在同一主体的公开资料中另有同类事项记录'),
+    ('偏舆论噪音', '未见同类记录或仅提及'),
+    ('系统剥离噪音/误标', '未见同类记录或仅提及的报道'),
+    ('人事治理变动与市场波动噪音', '人事变动及市场资讯'),
+    ('历史累计非实质噪音及过往已结样本共', '历史报道、未见同类记录或仅提及的报道共'),
+    ('剥离噪音后聚焦实质红线', '按报道所涉主体及公开记录分别核查'),
+    ('样本指向清晰', '按议题查阅报道'),
+    ('逐条穿透核验', '按主体、议题和时间对照公开记录'),
+    ('噪音与历史清晰标注', '历史报道和未找到同类记录的报道单列'),
+    ('剥离噪音 / 历史旧闻', '未见同类记录或仅提及 / 历史报道'),
+    ('噪音占比', '前一类占比'),
+    ('优先展示有当前或近期同类记录与同期有涉诉记录条目，同时揭示已剥离的噪音代表。', '展示各类代表报道，并列出用于核查的公开记录。'),
+    ('情感模型机械标负与关联方伴随噪音识别', '负面标记和报道所涉主体'),
+    ('近12月无新增执行红线', '近12个月未查到新增执行记录'),
+    ('无当前失信/限高/新增被执行红线', '本次未查到当前失信、限高或近期新增执行记录'),
+    ('近12月司法执行同期有公开记录：', '该主体同期公开记录：'),
+    ('近12月常规同期有涉诉记录：', '该主体同期公开记录：'),
+    ('近12月监管合规同期有公开记录：', '该主体公开记录：'),
+    ('、未见司法记录', '、本次未查到司法记录'),
+    ('司法与监管公开记录核对', '司法与监管记录核查'),
+    ('司法监管公开记录核对', '司法与监管记录核查'),
+    ('司法监管公开记录', '司法与监管记录'),
+    ('核验总研判', '核查概况'),
+    ('同题转载折叠', '同题转载归并'),
+    ('严格将历史陈案与当前新增风险分轨展示', '分别列出历史记录和当前事项'),
+    ('唯一负面事件', '独立负面报道'),
+    ('偏舆论波动或历史旧闻回溯', '可能涉及市场波动或历史事项'),
+    ('失信 0 / 限高 0 / 被执行 0（当前与历史均清洁）', '失信 0 / 限高 0 / 被执行 0（本次查询）'),
+    ('与公开司法被执行、行政处罚记录交叉印证', '与所查公开司法、行政处罚记录并列对照'),
+    ('近12月高关注', '近12个月需复核'),
+    ('红线当前清洁', '本次未查到该类记录'),
+    ('红线清洁', '本次未查到该类记录'),
+    ('当前清洁', '本次未查到当前同类记录'),
+    ('红色预警', '重点跟进'),
+    ('橙色预警', '建议跟进'),
+    ('黄色预警', '建议观察'),
+    ('绿色平稳', '常规监测'),
+)
+
+
+def sanitize_news_copy(text: str) -> str:
+    for old, new in _NEWS_COPY_REPLACEMENTS:
+        text = text.replace(old, new)
+    return text
+
 
 _LEGACY_COPY_REPLACEMENTS: Tuple[Tuple[str, str], ...] = (
     (
         "明细含未完整采集的来源，数量与范围详见查询口径；不能据此推断总体。",
-        "明细部分展示按分页范围获取的近期核心样本，具体覆盖条数与统计口径详见「口径与边界」。",
+        "明细选自本次查阅的记录，具体条数和统计范围见“口径与边界”。",
     ),
     ("；不能据此推断总体。", "。"),
     ("不能据此推断总体。", ""),
@@ -114,9 +318,9 @@ _SKILL_META_PATTERNS = (
     (re.compile(r"本\s*Skill\s*绝不", re.I), "本报告不"),
     (re.compile(r"，?如需可联动专项\s*Skill", re.I), "，可按需开展专项核查"),
     (re.compile(r"[，,]?\s*建议\s*--max-pages\s*\d+\s*扩样", re.I), "，建议扩大样本覆盖范围"),
-    (re.compile(r"[，,]?\s*建议(?:扩大[^\n，。；]{0,10}至)?\s*--max-pages\s*\d+", re.I), "，建议扩大分页采样范围"),
+    (re.compile(r"[，,]?\s*建议(?:扩大[^\n，。；]{0,10}至)?\s*--max-pages\s*\d+", re.I), "，建议按需补充核验"),
     (re.compile(r"[（(]--max-pages\s*\d+[）)]", re.I), ""),
-    (re.compile(r"(?:可提高|请使用|可通过)\s*--max-pages(?:\s*\d+|\s*参数)?(?:\s*或更高预算)?(?:\s*扩展)?", re.I), "可扩大分页采样范围"),
+    (re.compile(r"(?:可提高|请使用|可通过)\s*--max-pages(?:\s*\d+|\s*参数)?(?:\s*或更高预算)?(?:\s*扩展)?", re.I), "可按需补充核验"),
     (re.compile(r"--max-pages(?:\s*\d+)?", re.I), "分页采样范围"),
     (re.compile(r"（(?:招投标市场关键词检索模式|企业主体全维度分析模式)）"), ""),
 )
@@ -283,7 +487,7 @@ def _extract_exec_cards(payload: Mapping[str, Any]) -> List[Dict[str, str]]:
         ano_c = hyg.get("anomaly_count") or len(hyg.get("anomalies") or [])
         h_body = str(hyg.get("summary_text") or "").strip()
         if not h_body:
-            h_body = f"本次共核查原始记录 {raw_c} 条，清洗可用 {cln_c} 条，去重 {ded_c} 条，标记异常/风险字段 {ano_c} 处，已按统一口径完成数据预处理。"
+            h_body = f"原始记录 {raw_c} 条，其中重复记录 {ded_c} 条。整理后可用 {cln_c} 条，另有 {ano_c} 处需核实。"
         cards.append({"tone": "accent", "tag": "数据核查结论", "title": "数据清洁度与异常处置", "body": h_body})
 
     return cards[:4]
@@ -319,17 +523,17 @@ def _extract_caliber(payload: Mapping[str, Any]) -> Dict[str, Any]:
         ref = DOMAIN_REF_BASIS
 
     attn_points = [
-        "公开性边界：本交付物基于公开可查的权威登记、公示与统计平台数据形成，未公开的线下协议、内部台账及涉密记录不在覆盖范围内，公开渠道亦存在一定更新时滞。",
-        "统计口径分层：全量历史统计/聚合维度与本次分页抽样明细分层呈现，阅读时请按「全量趋势看总体、近期样本看特征」对照使用；如需扩展明细深度，可按需扩大分页采样范围。",
-        "数值与空值口径：比例、金额与持股数值均保留接口原始精度；“-”代表公开渠道未披露该字段，“0”代表经核查确认的真实零值。",
-        "适用场景：报告结论与关联线索服务于商业研判、尽调初筛与合规排查，涉及重大授信、签约或合规事项请结合原件凭证与现场核查进一步确认。",
+        "资料范围：报告采用公开登记、公告和统计资料。未公开的协议及内部台账不在本次查阅范围内，部分公示可能晚于实际变更。",
+        "统计范围：汇总数字按来源公布的范围列示。明细只反映本次查阅的记录，条数可能少于汇总数。",
+        "数字说明：比例和金额保留原披露精度。“-”表示缺少该项数据，“0”表示已知数值为零。",
+        "使用建议：签约或授信前，请核对相关凭证原件及最新变更情况。",
     ]
     return {
         "target": target,
         "data_scope": scope,
         "reference_basis": ref,
         "attention_points": attn_points,
-        "attention_text": " ".join(f"{i}. {pt}" for i, pt in enumerate(attn_points, start=1)),
+        "attention_text": "\n".join(f"{i}. {pt}" for i, pt in enumerate(attn_points, start=1)),
     }
 
 
@@ -560,6 +764,10 @@ def _render_top_v2_blocks(payload: Mapping[str, Any]) -> Tuple[str, str]:
         f'<div class="bv-attn-item"><span class="bv-attn-num">{i:02d}</span><span>{highlight_conclusion_html(pt)}</span></div>'
         for i, pt in enumerate(cal["attention_points"], start=1)
     )
+    attn_block_html = (
+        f'<div class="bv-cal-attn"><div class="bv-cal-k">需要注意的点</div><div class="bv-attn-grid">{attn_cards}</div></div>'
+        if attn_cards else ''
+    )
     cal_html = (
         '<section class="v2-sec" id="v2-caliber">'
         '<div class="bv-sec-head"><div>'
@@ -571,7 +779,7 @@ def _render_top_v2_blocks(payload: Mapping[str, Any]) -> Tuple[str, str]:
         f'<div class="bv-cal-box"><div class="bv-cal-k">数据范围</div><div class="bv-cal-v">{highlight_conclusion_html(cal["data_scope"])}</div></div>'
         f'<div class="bv-cal-box ref"><div class="bv-cal-k">参考依据</div><div class="bv-cal-v">{highlight_conclusion_html(cal["reference_basis"])}</div></div>'
         '</div>'
-        f'<div class="bv-cal-attn"><div class="bv-cal-k">需要注意的点</div><div class="bv-attn-grid">{attn_cards}</div></div>'
+        f'{attn_block_html}'
         '</div></section>'
     )
 
@@ -619,6 +827,86 @@ def _render_top_v2_blocks(payload: Mapping[str, Any]) -> Tuple[str, str]:
     return exec_html + cal_html + issues_html, bottom_html
 
 
+
+def _extract_or_compute_risk_dual(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """Read precomputed payload['risk_dual_track'] or auto-derive Current vs Historical risk split from core_analysis."""
+    existing = payload.get("risk_dual_track")
+    if isinstance(existing, Mapping) and (existing.get("current_items") or existing.get("historical_items")):
+        return dict(existing)
+    ca = payload.get("core_analysis") if isinstance(payload.get("core_analysis"), Mapping) else {}
+    nf = ca.get("news_forensics") if isinstance(ca.get("news_forensics"), Mapping) else {}
+    rc = nf.get("risk_corroboration") if isinstance(nf.get("risk_corroboration"), Mapping) else {}
+    nf_dual = rc.get("risk_dual_track") if isinstance(rc.get("risk_dual_track"), Mapping) else None
+    if isinstance(nf_dual, Mapping) and (nf_dual.get("current_items") or nf_dual.get("historical_items")):
+        return dict(nf_dual)
+    try:
+        import risk_time_split as _rts
+    except Exception:
+        try:
+            from scripts import risk_time_split as _rts  # type: ignore
+        except Exception:
+            return {}
+    raw_src = payload.get("raw_risk") if isinstance(payload.get("raw_risk"), Mapping) else {}
+    def _pick(*keys: str) -> Any:
+        for src in (raw_src, ca, payload):
+            if not isinstance(src, Mapping):
+                continue
+            for k in keys:
+                v = src.get(k)
+                if v:
+                    return v
+        return None
+    dual = _rts.analyze_risk_bundle_dual(
+        litigation_profile=_pick("litigation_risk_profile", "litigation", "risk_litigation", "司法涉诉概况", "litigation_raw"),
+        penalties=_pick("penalties", "risk_penalties", "punishments", "行政处罚", "penalties_raw"),
+        anomalies=_pick("business_anomalies", "anomalies", "risk_anomalies", "经营异常", "anomalies_raw"),
+        serious_violations=_pick("serious_violations", "risk_serious_violations", "严重违法"),
+        consumption_restrictions=_pick("consumption_restrictions", "risk_restrictions", "限制高消费"),
+        tax_arrears=_pick("tax_arrears", "risk_tax_arrears", "欠税公告"),
+        court_hearings=_pick("court_hearings", "risk_hearings", "开庭公告"),
+        court_announcements=_pick("court_announcements", "法院公告"),
+        bankruptcy=_pick("bankruptcy", "破产重整"),
+        chattel_mortgage=_pick("chattel_mortgage", "risk_mortgage", "动产抵押"),
+        ip_pledge=_pick("ip_pledge", "intellectual_property_pledge", "知识产权质押"),
+    )
+    if dual.get("current_items") or dual.get("historical_items"):
+        return dual
+    return {}
+
+
+def _render_risk_dual_section_html(payload: Mapping[str, Any]) -> str:
+    dual = _extract_or_compute_risk_dual(payload)
+    if not dual:
+        return ""
+    try:
+        import risk_time_split as _rts
+    except Exception:
+        try:
+            from scripts import risk_time_split as _rts  # type: ignore
+        except Exception:
+            return ""
+    inner = _rts.render_risk_dual_track_html(dual)
+    if not inner:
+        return ""
+    return (
+        '<section class="v2-sec" id="v2-risk-dual">'
+        '<div class="bv-sec-head"><div>'
+        '<div class="bv-sec-title-row"><span class="bv-sec-num">03</span><h2 class="bv-sec-h2">风险时效分层（当前存续 / 近12月 vs 历史已结）</h2></div>'
+        '<p class="bv-sec-sub">严格区分当前仍在列/近12个月新增实质风险与12个月前/已移出历史风险，避免历史陈案掩盖当前真实经营与履约状态。</p>'
+        '</div><span class="v2-badge">当前风险与历史记录</span></div>'
+        f'{inner}'
+        '</section>'
+    )
+
+
+
+def _apply_flow_safe(_d: str, _payload: Mapping[str, Any]) -> str:
+    try:
+        from report_layout_flow import apply_institutional_html_flow as _af
+        return _af(_d, _payload, fallback_glossary=DOMAIN_GLOSSARY)
+    except Exception:
+        return _d
+
 def enhance_flagship_html(raw_html: str, payload: Mapping[str, Any]) -> str:
     """Upgrade domain HTML into a V2 Flagship Dual-Mode HTML (Interactive + A4 Print/PDF)."""
     def _sanitize_html_visible(src: str) -> str:
@@ -628,16 +916,20 @@ def enhance_flagship_html(raw_html: str, payload: Mapping[str, Any]) -> str:
         return "".join(parts)
     doc = _sanitize_html_visible(raw_html)
     if 'id="v2-exec"' in doc:
-        return doc
+        return _apply_flow_safe(doc, payload)
 
     top_blocks, bottom_blocks = _render_top_v2_blocks(payload)
+    _rd_html = _render_risk_dual_section_html(payload)
+    if _rd_html and 'id="v2-risk-dual"' not in doc:
+        top_blocks = top_blocks + _rd_html
     quicknav = (
         '<nav class="v2-quicknav" aria-label="板块直达"><div class="v2-quicknav-in">'
         '<span style="font-size:11.5px;font-weight:700;color:var(--muted,#64748b);">板块直达：</span>'
         '<a class="v2-qlink" href="#v2-exec">核心决策研判</a>'
         '<a class="v2-qlink" href="#v2-caliber">口径与边界</a>'
         '<a class="v2-qlink" href="#v2-issues">数据问题与处理</a>'
-        '<a class="v2-qlink" href="#v2-domain">专业分析看板</a>'
+        + ('<a class="v2-qlink" href="#v2-risk-dual">风险时效分层</a>' if _rd_html else '')
+        + '<a class="v2-qlink" href="#v2-domain">专业分析看板</a>'
         '<a class="v2-qlink" href="#v2-glossary">术语注释</a>'
         '</div></nav>'
     )
@@ -658,7 +950,7 @@ def enhance_flagship_html(raw_html: str, payload: Mapping[str, Any]) -> str:
             doc = doc[:idx] + v2_bundle + "\n" + doc[idx:]
         elif "</body>" in doc:
             doc = doc.replace("</body>", v2_bundle + "\n</body>", 1)
-        return doc
+        return _apply_flow_safe(doc, payload)
 
     m_main = re.search(r"<(?:main|div)\s+[^>]*class=[\"'][^\"']*wrap[^\"']*[\"'][^>]*>", doc)
     if m_main:
@@ -681,7 +973,12 @@ def enhance_flagship_html(raw_html: str, payload: Mapping[str, Any]) -> str:
         if "</body>" in doc:
             doc = doc.replace("</body>", wrapped_bot + "\n</body>", 1)
 
-    return doc
+    try:
+        from report_layout_flow import apply_institutional_html_flow as _apply_flow
+        doc = _apply_flow(doc, payload, fallback_glossary=DOMAIN_GLOSSARY)
+    except Exception:
+        pass
+    return _apply_flow_safe(doc, payload)
 
 
 def render_domain_brief_md(payload: Mapping[str, Any]) -> str:
@@ -708,9 +1005,22 @@ def render_domain_brief_md(payload: Mapping[str, Any]) -> str:
         "",
         f"- **数据范围**：{highlight_conclusion_markdown(cal['data_scope'])}",
         f"- **参考依据**：{cal['reference_basis']}",
-        f"- **需要注意的点**：{cal['attention_text']}",
+        *([f"- **需要注意的点**：{cal['attention_text']}"] if cal.get("attention_text") and str(cal.get("attention_text")).strip() not in ("", "-", "无", "暂无") else []),
         "",
     ])
+
+    _dual = _extract_or_compute_risk_dual(payload)
+    if _dual:
+        lines.extend(["## 风险时效分层（当前存续/近12月 vs 历史已结）", "", f"- **综合研判**：{_dual.get('verdict', '-')}（时间切分点：{_dual.get('cutoff_date', '-')}）"])
+        _cur = _dual.get("current_items") or []
+        _hist = _dual.get("historical_items") or []
+        if _cur:
+            lines.append("- **当前存续 / 近12个月新增风险**：" + "；".join(str(x.get("label") or "") for x in _cur[:6]))
+        else:
+            lines.append("- **当前存续 / 近12个月新增风险**：未检出当前在列或近12个月新增实质风险")
+        if _hist:
+            lines.append("- **历史已结 / 12个月前风险**：" + "；".join(str(x.get("label") or "") for x in _hist[:6]))
+        lines.append("")
 
     if metrics:
         lines.extend(["## 三、核心量化指标一览", "", "| 指标 | 数值 | 口径说明 |", "| --- | --- | --- |"])
@@ -749,13 +1059,19 @@ def cockpit_html_to_pdf(html_str: str, pdf_path: pathlib.Path) -> pathlib.Path:
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
-            try:
-                browser = p.chromium.launch(channel="chrome", headless=True)
-            except Exception:
+            browser = None
+            for _lkw in ({"headless": True}, {"channel": "chrome", "headless": True}, {"channel": "msedge", "headless": True}):
+                try:
+                    browser = p.chromium.launch(**_lkw)
+                    break
+                except Exception:
+                    continue
+            if browser is None:
                 browser = p.chromium.launch(headless=True)
             page = browser.new_page(viewport={"width": 1240, "height": 900})
             page.goto(f"file://{tmp_path.resolve()}", wait_until="load")
             page.wait_for_timeout(450)
+            page.evaluate("document.querySelectorAll('details.v2-appendix-details').forEach(function(d){ d.open = true; })")
             page.pdf(
                 path=str(pdf_path),
                 format="A4",

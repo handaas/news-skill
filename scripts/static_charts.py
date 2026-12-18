@@ -58,28 +58,48 @@ CHART_OPTIONS_JS = r"""function handaasChartOption(spec){
   var FONTS="-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif";
   var opt={animation:false,color:PALETTE,tooltip:{trigger: spec.type==='pie'?'item':'axis'},textStyle:{fontFamily:FONTS,fontSize:12,color:'#334155'},grid:{left:48,right:24,top:30,bottom:40},legend:{top:0,textStyle:{fontSize:11}}};
   if(spec.type==='line'){
+    var pts=(spec.x?spec.x.length:0)*(spec.series?spec.series.length:1);
+    var showLbl = typeof spec.showLabel==='boolean' ? spec.showLabel : (pts<=28);
     opt.xAxis={type:'category',data:spec.x,axisLabel:{fontSize:11,interval:0,rotate: spec.x && spec.x.length>6?35:0}};
-    opt.yAxis={type:'value'};
-    opt.series=spec.series.map(function(s){return{name:s.name,type:'line',smooth:true,areaStyle: spec.area?{opacity:0.18}:undefined,stack: spec.stack?s.name:undefined,data:s.data,label:{show:true,position:'top',fontSize:11}};});
+    opt.yAxis={type:'value',axisLabel:{formatter: spec.unit?('{value}'+spec.unit):'{value}'}};
+    opt.grid={left:48,right:24,top:34,bottom:44,containLabel:true};
+    opt.series=spec.series.map(function(s,idx){
+      var sColor = s.color || PALETTE[idx%PALETTE.length];
+      return{name:s.name,type:'line',smooth:true,symbolSize:6,itemStyle:{color:sColor},lineStyle:{width:2.4,color:sColor},areaStyle: spec.area?{opacity:0.16}:undefined,stack: spec.stack?s.name:undefined,data:s.data,label:{show:showLbl,position:'top',fontSize:10,formatter: spec.unit?('{c}'+spec.unit):'{c}'}};
+    });
     if(spec.stack){opt.tooltip={trigger:'axis'};}
   }else if(spec.type==='bar'){
     var horiz=spec.orient==='h';
-    var cats=spec.names, vals=spec.values;
-    if(horiz){opt.yAxis={type:'category',data:cats,axisLabel:{fontSize:11}};opt.xAxis={type:'value'};opt.grid={left:120,right:30,top:20,bottom:30};}
-    else{opt.xAxis={type:'category',data:cats,axisLabel:{fontSize:11,interval:0,rotate: cats&&cats.length>6?35:0}};opt.yAxis={type:'value'};}
-    opt.series=[{type:'bar',data:vals,itemStyle:{color:PALETTE[0]},label:{show:true,position: horiz?'right':'top',fontSize:11},barMaxWidth:42}];
+    var cats=spec.names;
+    if(horiz){opt.yAxis={type:'category',data:cats,axisLabel:{fontSize:11}};opt.xAxis={type:'value'};opt.grid={left:128,right:36,top: spec.series?34:20,bottom:30};}
+    else{opt.xAxis={type:'category',data:cats,axisLabel:{fontSize:11,interval:0,rotate: cats&&cats.length>5?25:0}};opt.yAxis={type:'value'};opt.grid={left:48,right:24,top: spec.series?36:30,bottom:20,containLabel:true};}
+    if(Array.isArray(spec.series) && spec.series.length){
+      var isStackedHoriz = !!(spec.stack && horiz);
+      var unitStr = spec.unit || '';
+      opt.series=spec.series.map(function(s,idx){
+        var lblCfg = isStackedHoriz
+          ? {show:true,position:'inside',fontSize:10,fontWeight:600,color:'#ffffff',textBorderWidth:0,formatter:function(p){return (p.value && p.value >= 8)?(p.value+unitStr):'';}}
+          : {show:spec.show_labels!==false,position: horiz?'right':'top',fontSize:10,textBorderWidth:0,formatter: unitStr?('{c}'+unitStr):'{c}'};
+        return{name:s.name,type:'bar',data:s.data,stack: spec.stack?spec.stack:undefined,itemStyle:{color: s.color||PALETTE[idx%PALETTE.length]},label:lblCfg,barMaxWidth:28};
+      });
+    }else{
+      var vals=spec.values;
+      opt.series=[{type:'bar',data:vals,itemStyle:{color:PALETTE[0]},label:{show:true,position: horiz?'right':'top',fontSize:11,formatter: spec.unit?('{c}'+spec.unit):'{c}'},barMaxWidth:42}];
+    }
     opt.tooltip={trigger:'axis',axisPointer:{type:'shadow'}};
   }else if(spec.type==='pie'){
-    opt.series=[{type:'pie',radius: spec.donut?['42%','68%']:'68%',center:['50%','55%'],data:spec.data,itemStyle:{borderColor:'#fff',borderWidth:2},label:{fontSize:11,formatter:'{b}: {c} ({d}%)'}}];
-    opt.legend={bottom:0,textStyle:{fontSize:11}};
+    opt.series=[{type:'pie',radius: spec.donut?['38%','64%']:'64%',center:['50%','44%'],data:spec.data,itemStyle:{borderColor:'#fff',borderWidth:2},label:{fontSize:11,formatter:'{b}: {c} ({d}%)'}}];
+    opt.legend={bottom:4,textStyle:{fontSize:11}};
     opt.tooltip={trigger:'item',formatter:'{b}: {c} ({d}%)'};
   }else if(spec.type==='gauge'){
     var v=spec.value, mx=spec.max||100;
     var col=v/mx>0.66?'#dc2626':(v/mx>0.33?'#d97706':'#059669');
     opt.series=[{type:'gauge',min:0,max:mx,progress:{show:true,width:14,itemStyle:{color:col}},axisLine:{lineStyle:{width:14}},axisTick:{show:false},splitLine:{length:8,lineStyle:{color:'#fff'}},pointer:{width:5},detail:{valueAnimation:false,formatter:'{value}',fontSize:28,color:col,offsetCenter:[0,'30%']},data:[{value:v,name:spec.level||''}],title:{fontSize:13,color:'#475569',offsetCenter:[0,'62%']}}];
   }else if(spec.type==='radar'){
-    opt.radar={indicator:spec.indicators,radius:'62%',axisName:{color:'#475569',fontSize:11},splitArea:{areaStyle:{color:['#f8fbff','#eef4fb']}}};
-    opt.series=[{type:'radar',areaStyle:{opacity:0.18},data:spec.series}];
+    var RADAR_COLS=['#0b3768','#d97706','#059669','#dc2626','#7c3aed'];
+    opt.color=RADAR_COLS;
+    opt.radar={indicator:spec.indicators,radius:'62%',axisName:{color:'#334155',fontSize:11,fontWeight:600},splitArea:{areaStyle:{color:['#f8fbff','#eef4fb']}}};
+    opt.series=[{type:'radar',lineStyle:{width:2.2},areaStyle:{opacity:0.16},data:(spec.series||[]).map(function(s,i){var c=s.color||RADAR_COLS[i%RADAR_COLS.length];return Object.assign({},s,{itemStyle:{color:c},lineStyle:{color:c,width:2.2},areaStyle:{color:c,opacity:0.16}});})}];
   }
   return opt;
 }
@@ -255,6 +275,8 @@ def _render_svg_batch(jobs: Sequence[Dict[str, Any]], vendor_path: pathlib.Path)
         raise RuntimeError("静态图表渲染返回了无法解析的结果。") from exc
     if not isinstance(svgs, list) or len(svgs) != len(jobs) or not all(isinstance(s, str) and s.strip() for s in svgs):
         raise RuntimeError("静态图表渲染结果不完整或为空，无法生成图表报告。")
+    from chart_evidence import describe_svg
+    svgs = [describe_svg(svg, job["spec"]) for svg, job in zip(svgs, jobs)]
     return svgs
 
 

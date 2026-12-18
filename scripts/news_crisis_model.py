@@ -77,19 +77,24 @@ def build_news_crisis_model(payload: Mapping[str, Any], *, dry_run: bool = False
         key=lambda x: x["period"],
     )
 
-    alert_level = "高度警惕（存在多条负面舆情）" if neg_n >= 10 or len(negative_rows) >= 3 else ("持续跟踪（存在负面记录）" if neg_n > 0 or len(negative_rows) > 0 else "常规观测（统计口径未见负面条数）")
+    if neg_n >= 10 or len(negative_rows) >= 3:
+        alert_level = "负面报道较多，建议优先复核"
+    elif neg_n > 0 or negative_rows:
+        alert_level = "已收录负面报道"
+    else:
+        alert_level = "本次样本未见负面报道"
 
     disclosures: List[str] = [
-        "【严禁平滑负面舆情】负面舆情数量与负面样本条数按上游原始情感标签单列揭示，不使用正面数量冲抵或掩盖风险事件。",
-        "同题转载未跨媒体合并去重，舆情明细条数不等于独立公关危机事件数量；需人工核对原文链接确认事实与时效。",
+        "负面报道数和负面样本数分别按来源统计及样本记录列示。",
+        "同题转载按标题归并并保留转载数。核对具体事项时，可查阅首发报道及相关公开记录。",
     ]
     if dry_run or ds.get("dry_run"):
-        disclosures.append("当前为 dry-run 样例模式，真实公关预警需运行非 dry-run 实时拉取。")
+        disclosures.append("当前为样例演练模式，真实公关预警需运行实采模式获取最新公开数据。")
 
     kpis = [
         {"label": "负面舆情数(重点关注)", "value": str(neg_n), "hint": "严格原值揭示，绝不用正面声量冲抵"},
         {"label": "正面 / 中性 / 未知", "value": f"{pos_n} / {neu_n} / {unk_n}", "hint": f"四类统计合计 {total_n} 条"},
-        {"label": "当前页舆情样本", "value": str(len(news_rows)), "hint": f"其中负面样本文章 {len(negative_rows)} 条"},
+        {"label": "清洗后有效样本", "value": str(len(news_rows)), "hint": f"其中独立负面样本 {len(negative_rows)} 篇"},
         {"label": "媒体源 / 共现企业", "value": f"{len(sources)} 媒 / {len(related)} 企", "hint": f"预警级别：{alert_level}"},
     ]
 

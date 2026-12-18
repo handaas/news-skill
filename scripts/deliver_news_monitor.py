@@ -52,7 +52,7 @@ def render_news_monitor_html(payload: Mapping[str, Any]) -> str:
     if model.get("sentiment_dist"):
         charts.append(
             _chart_block(
-                "4 类情感构成分布（负面原值严格单列）",
+                "4 类情感构成分布（负面报道数单独统计）",
                 "pie",
                 {"type": "pie", "donut": True, "data": [{"name": s["category"], "value": s["count"]} for s in model["sentiment_dist"]]},
             )
@@ -117,7 +117,7 @@ def render_news_monitor_html(payload: Mapping[str, Any]) -> str:
     kpis.append({"label": "负面转载放大", "value": str(fk.get("reprint_amplification", "-")), "hint": f"危机拐点 {fk.get('spike_months', 0)} 个月 ｜ 议题：{fk.get('top_sensitive_topic', '-')}"})
     if deep_on:
         corr = forensics.get("risk_corroboration") or {}
-        kpis.append({"label": "舆论 vs 司法核验", "value": str(corr.get("verdict", "-")), "hint": "司法与行政处罚实锤对照"})
+        kpis.append({"label": "舆论 vs 司法核验", "value": str(corr.get("verdict", "-")), "hint": "司法与行政处罚公开记录对照"})
     kpi_html = "".join(
         f'<div class="kpi"><div class="kl">{_esc(k["label"])}</div>'
         f'<div class="kv">{_esc(k["value"])}</div>'
@@ -148,7 +148,7 @@ def render_news_monitor_html(payload: Mapping[str, Any]) -> str:
         '</div>'
     )
 
-    # L4 Cross-MCP Corroboration Card — STRICTLY omitted when deep_on=False
+    # Judicial & Regulatory Corroboration Card — STRICTLY omitted when deep_on=False
     l4_html = ""
     if deep_on:
         corr = forensics.get("risk_corroboration") or {}
@@ -157,24 +157,58 @@ def render_news_monitor_html(payload: Mapping[str, Any]) -> str:
             f'<td>{_esc(m["risk_fact"])}</td><td>{_esc(m["news_cross_check"])}</td></tr>'
             for m in (corr.get("matrix") or [])
         )
+        probe_obj = corr.get("probe") or {}
+        dsamp = probe_obj.get("dual_samples") or {}
+        ev_rows: List[str] = []
+        for s in (dsamp.get("enforcement_current") or [])[:5]:
+            ev_rows.append(f'<tr><td><span class="badge-red">当前/近12月</span></td><td>被执行人</td><td><code>{_esc(s.get("date"))}</code></td><td>案号：{_esc(s.get("case_no"))}</td></tr>')
+        for s in (dsamp.get("penalties_current") or [])[:4]:
+            ev_rows.append(f'<tr><td><span class="badge-red">当前/近12月</span></td><td>行政处罚</td><td><code>{_esc(s.get("date"))}</code></td><td>{_esc(s.get("authority"))}：{_esc(s.get("content"))}</td></tr>')
+        for s in (dsamp.get("anomalies_current") or [])[:4]:
+            ev_rows.append(f'<tr><td><span class="badge-red">当前在列/近12月</span></td><td>经营异常</td><td><code>{_esc(s.get("date"))}</code></td><td>{_esc(s.get("authority"))}：{_esc(s.get("reason"))}</td></tr>')
+        for s in (dsamp.get("judgment_current") or [])[:4]:
+            ev_rows.append(f'<tr><td><span class="badge">近12月涉诉</span></td><td>裁判文书</td><td><code>{_esc(s.get("date"))}</code></td><td>案号：{_esc(s.get("case_no"))}</td></tr>')
+        for s in (dsamp.get("penalties_historical") or [])[:3]:
+            ev_rows.append(f'<tr><td><span class="badge">历史&gt;12月</span></td><td>历史行政处罚</td><td><code>{_esc(s.get("date"))}</code></td><td>{_esc(s.get("authority"))}：{_esc(s.get("content"))}</td></tr>')
+        for s in (dsamp.get("anomalies_historical") or [])[:3]:
+            ev_rows.append(f'<tr><td><span class="badge">历史已移出</span></td><td>历史经营异常</td><td><code>{_esc(s.get("date"))}</code></td><td>{_esc(s.get("authority"))}：{_esc(s.get("reason"))}（移出：{_esc(s.get("remove_date"))}）</td></tr>')
+        for s in (dsamp.get("enforcement_historical") or [])[:3]:
+            if not dsamp.get("enforcement_current"):
+                ev_rows.append(f'<tr><td><span class="badge">历史&gt;12月</span></td><td>历史被执行人</td><td><code>{_esc(s.get("date"))}</code></td><td>案号：{_esc(s.get("case_no"))}</td></tr>')
+        ev_block = (
+            '<div style="margin-top:12px;"><div style="font-size:12.5px;font-weight:700;color:var(--navy);margin-bottom:6px;">当前或近12个月内的公开记录样本</div>'
+            '<table><thead><tr><th>时效分层</th><th>风险类型</th><th>记录日期</th><th>案号 / 机关与事由摘要</th></tr></thead>'
+            f'<tbody>{"".join(ev_rows)}</tbody></table></div>'
+        ) if ev_rows else ""
         l4_html = (
             '<div class="card">'
-            f'<div class="panel-title">司法与监管实锤核验：{_esc(corr.get("verdict", "司法/监管实锤对照"))}</div>'
+            f'<div class="panel-title">司法与监管记录核查：{_esc(corr.get("verdict", "司法/监管公开记录对照"))}</div>'
             f'<p style="margin:0 0 10px 0;font-size:12.5px;color:var(--muted);">{_esc(corr.get("summary", ""))}</p>'
-            '<table><thead><tr><th>风控核验维度</th><th>司法与监管检出事实</th><th>与舆情侧交叉比对</th></tr></thead>'
-            f'<tbody>{m_trs or "<tr><td colspan=3 style=color:#64748b;>已核验目标主体，暂未检出风控对照记录。</td></tr>"}</tbody></table>'
+            '<table><thead><tr><th>公开记录类型</th><th>司法与监管检出事实</th><th>与舆情侧交叉比对</th></tr></thead>'
+            f'<tbody>{m_trs or "<tr><td colspan=3 style=color:#64748b;>已核验目标主体，暂未检出公开记录记录。</td></tr>"}</tbody></table>'
+            f'{ev_block}'
             '</div>'
         )
 
     rows_ordered = (model.get("negative_rows") or []) + [r for r in (model.get("news_rows") or []) if r not in (model.get("negative_rows") or [])]
-    news_rows = "".join(
-        f'<tr data-sent="{_esc(r["sentiment"])}" class="{"neg-row" if any(k in r["sentiment"] for k in ("负","消极")) else ""}">'
-        f'<td><strong>{_esc(r["title"])}</strong></td>'
-        f'<td>{_esc(r["source"])}</td><td><code>{_esc(r["pub_time"])}</code></td>'
-        f'<td><span class="{"badge-red" if any(k in r["sentiment"] for k in ("负","消极")) else "badge"}">{_esc(r["sentiment"])}</span></td>'
-        f'<td>{_esc(r["summary"])}</td></tr>'
-        for r in rows_ordered
-    ) or '<tr><td colspan="5" style="color:#64748b;">当前未返回新闻舆情样本。</td></tr>'
+    fold_limit = 30
+    news_tr_parts: List[str] = []
+    for idx, r in enumerate(rows_ordered):
+        is_neg_row = any(k in r["sentiment"] for k in ("负", "消极"))
+        extra_cls = " row-extra" if idx >= fold_limit else ""
+        row_cls = ("neg-row" if is_neg_row else "") + extra_cls
+        news_tr_parts.append(
+            f'<tr data-sent="{_esc(r["sentiment"])}" class="{row_cls.strip()}">'
+            f'<td><strong>{_esc(r["title"])}</strong></td>'
+            f'<td>{_esc(r["source"])}</td><td><code>{_esc(r["pub_time"])}</code></td>'
+            f'<td><span class="{"badge-red" if is_neg_row else "badge"}">{_esc(r["sentiment"])}</span></td>'
+            f'<td>{_esc(r["summary"])}</td></tr>'
+        )
+    news_rows = "".join(news_tr_parts) or '<tr><td colspan="5" style="color:#64748b;">当前未返回新闻舆情样本。</td></tr>'
+    fold_btn = (
+        f'<button class="btn-mini" data-open="0" data-total="{len(rows_ordered)}" data-limit="{fold_limit}" onclick="toggleNewsFold(this)">展开全部 {len(rows_ordered)} 条</button>'
+        if len(rows_ordered) > fold_limit else ""
+    )
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -205,14 +239,17 @@ table{{width:100%;border-collapse:collapse;font-size:13px;}}th{{background:var(-
 tr.neg-row{{background:var(--red-bg);}}
 .badge{{display:inline-block;padding:2px 8px;border-radius:999px;background:var(--badge);color:var(--badge-fg);font-size:11.5px;}}
 .badge-red{{display:inline-block;padding:2px 8px;border-radius:999px;background:#dc2626;color:#fff;font-size:11.5px;font-weight:700;}}
-@media print{{.actions,.filter-bar{{display:none !important;}}}}
+.btn-mini{{border:1px solid var(--border);background:var(--bg);color:var(--ink);padding:4px 10px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;}}
+.btn-mini:hover{{background:var(--navy);color:#fff;border-color:var(--navy);}}
+.row-extra{{display:none;}}tr.row-extra[data-expanded="1"],tr.row-extra[data-open="1"]{{display:table-row;}}
+@media print{{.actions,.filter-bar,.btn-mini{{display:none !important;}}.row-extra{{display:none !important;}}}}
 </style>
 </head>
 <body>
 <div class="topbar">
   <div>
     <h1>{_esc(model.get('subject_name'))} · 舆情声誉与负面预警监控看板</h1>
-    <div class="sub">预警状态：{_esc(model.get('alert_level'))} | 生成时间：{_esc(model.get('generated_at'))} | 负面舆情严格置顶且不平滑 | 离线自包含</div>
+    <div class="sub">预警状态：{_esc(model.get('alert_level'))} | 生成时间：{_esc(model.get('generated_at'))} | 负面报道单独统计</div>
   </div>
   <div class="actions">
     <button class="btn" onclick="document.body.classList.toggle('theme-dark')">深浅切换</button>
@@ -227,12 +264,16 @@ tr.neg-row{{background:var(--red-bg);}}
   {l3_html}
   {l4_html}
   <div class="card">
-    <div class="panel-title">负面置顶与新闻舆情明细流</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+      <div class="panel-title" style="margin:0;border:0;padding:0;">负面置顶与新闻舆情明细流（共 {len(rows_ordered)} 篇独立标题）</div>
+      <div style="display:flex;gap:6px;">{fold_btn}<button class="btn-mini" onclick="exportNewsCsv()">导出 CSV</button></div>
+    </div>
     <div class="filter-bar">
       <input id="nQ" type="search" placeholder="筛选标题或媒体关键字..." oninput="filterNews()">
       <select id="nSent" onchange="filterNews()"><option value="">全部情感</option><option value="负面">负面</option><option value="正面">正面</option><option value="中性">中性</option></select>
+      <span id="newsCnt" style="font-size:11.5px;color:var(--muted);margin-left:auto;">当前显示 {min(len(rows_ordered), fold_limit)} 条</span>
     </div>
-    <table><thead><tr><th>新闻标题</th><th>媒体来源</th><th>发布时间</th><th>情感标签</th><th>内容摘要</th></tr></thead><tbody id="newsBody">{news_rows}</tbody></table>
+    <table id="newsTable"><thead><tr><th>新闻标题</th><th>媒体来源</th><th>发布时间</th><th>情感标签</th><th>内容摘要</th></tr></thead><tbody id="newsBody">{news_rows}</tbody></table>
   </div>
 </div>
 <script>{vendor_js}</script>
@@ -240,10 +281,38 @@ tr.neg-row{{background:var(--red-bg);}}
 function filterNews(){{
   var q=(document.getElementById('nQ').value||'').trim().toLowerCase();
   var s=document.getElementById('nSent').value||'';
+  var filtering=!!(q||s);
+  var shown=0;
   document.querySelectorAll('#newsBody tr[data-sent]').forEach(function(tr){{
     var ok=(!q||tr.textContent.toLowerCase().indexOf(q)>=0)&&(!s||tr.getAttribute('data-sent').indexOf(s)>=0);
-    tr.style.display=ok?'':'none';
+    var okFold=filtering||tr.getAttribute('data-expanded')==='1'||!tr.classList.contains('row-extra');
+    var vis=ok&&okFold;
+    tr.style.display=vis?'table-row':'none';
+    if(vis)shown++;
   }});
+  var p=document.getElementById('newsCnt');if(p)p.textContent='当前显示 '+shown+' 条';
+}}
+function toggleNewsFold(btn){{
+  var open=btn.getAttribute('data-open')!=='1';
+  btn.setAttribute('data-open',open?'1':'0');
+  document.querySelectorAll('#newsBody tr.row-extra').forEach(function(tr){{
+    tr.setAttribute('data-expanded',open?'1':'0');
+    tr.style.display=open?'table-row':'none';
+  }});
+  btn.textContent=open?('收起至前 '+btn.getAttribute('data-limit')+' 条'):('展开全部 '+btn.getAttribute('data-total')+' 条');
+  filterNews();
+}}
+function exportNewsCsv(){{
+  var tbl=document.getElementById('newsTable');if(!tbl)return;
+  var rows=[];
+  tbl.querySelectorAll('tr').forEach(function(tr){{
+    var cols=[];
+    tr.querySelectorAll('th,td').forEach(function(c){{cols.push('"'+(c.textContent||'').replace(/\\s+/g,' ').trim().replace(/"/g,'""')+'"');}});
+    if(cols.length)rows.push(cols.join(','));
+  }});
+  var blob=new Blob(['\uFEFF'+rows.join('\\n')],{{type:'text/csv;charset=utf-8;'}});
+  var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='舆情监测明细.csv';
+  document.body.appendChild(a);a.click();setTimeout(function(){{URL.revokeObjectURL(a.href);a.remove();}},300);
 }}
 (function(){{
   if(typeof echarts==='undefined'||typeof handaasChartOption!=='function')return;
@@ -251,10 +320,9 @@ function filterNews(){{
     var c=frame.querySelector('.chart-canvas');if(!c)return;
     try{{
       var opt=handaasChartOption(JSON.parse(c.getAttribute('data-spec')||'null'));
-      if(!opt)return;c.style.display='block';
+      if(!opt)return;
       var ch=echarts.init(c);ch.setOption(opt);
-      frame.setAttribute('data-chart-state','interactive');
-      var st=frame.querySelector('.chart-static');if(st)st.style.display='none';
+      frame.setAttribute('data-chart-state','ready');
     }}catch(e){{}}
   }});
 }})();

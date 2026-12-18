@@ -7,7 +7,7 @@ Probes target enterprise via news-mcp-server:
   - `news_bigdata_penalties`
   - `news_bigdata_business_anomalies`
 to corroborate negative media headlines against verified judicial/regulatory actions
-(舆论噪音 vs 司法/监管实锤).
+(舆论噪音 vs 司法/监管记录).
 """
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ import time
 import pathlib
 import sys
 from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+from mcp_server_wrapper import local_stdio_env
 
 
 # 单 MCP 闭环配置：生产环境严格仅连接当前 Skill 专属 MCP 服务（news-mcp-server）；
@@ -97,13 +99,8 @@ def _get_connection(domain: str = "own") -> Optional[Dict[str, str]]:
     return _get_experimental_connection(domain)
 
 
-def _resolve_wrapper_path() -> Optional[pathlib.Path]:
-    here = pathlib.Path(__file__).resolve()
-    for base in (here.parents[1], here.parents[2] if len(here.parents) > 2 else here.parents[1]):
-        cand = base / "assets" / "mcp_server_wrapper.py"
-        if cand.is_file():
-            return cand
-    return None
+def _resolve_wrapper_path() -> pathlib.Path:
+    return pathlib.Path(__file__).resolve().parent / "mcp_server_wrapper.py"
 
 def _sys_exec() -> str:
     py = os.environ.get("HANDAAS_MCP_PYTHON", "").strip()
@@ -183,10 +180,15 @@ def _first_list(raw: Any) -> List[Dict[str, Any]]:
     if isinstance(obj, list):
         return [x for x in obj if isinstance(x, dict)]
     if isinstance(obj, Mapping):
-        for k in ("resultList", "items", "list", "rows", "records", "data"):
+        for k in ("punishmentList", "anomalyList", "resultList", "items", "list", "rows", "records", "data"):
             v = obj.get(k)
             if isinstance(v, list):
                 return [x for x in v if isinstance(x, dict)]
+            if isinstance(v, Mapping):
+                for sub_k in ("punishmentList", "anomalyList", "resultList", "items", "list"):
+                    sv = v.get(sub_k)
+                    if isinstance(sv, list):
+                        return [x for x in sv if isinstance(x, dict)]
     return []
 
 
@@ -315,8 +317,8 @@ class _SiblingClient:
                 spath = pathlib.Path(conn["server_path"])
                 cwd = str(spath.resolve().parents[1])
                 wp = _resolve_wrapper_path()
-                wrapper_args = [str(wp), str(spath)] if wp else [str(spath), "stdio"]
-                params = StdioServerParameters(command=_sys_exec(), args=wrapper_args, env=None, cwd=cwd)
+                wrapper_args = [str(wp), str(spath)]
+                params = StdioServerParameters(command=_sys_exec(), args=wrapper_args, env=local_stdio_env(), cwd=cwd)
                 streams = await self._stack.enter_async_context(stdio_client(params))
                 r, w, *_ = streams
             session = await self._stack.enter_async_context(ClientSession(r, w))
@@ -350,45 +352,152 @@ class _SiblingClient:
             return {"_error": f"[{OWN_SERVER_DIR}:{tool}] {exc}"}
 
 
+def _extract_dual_evidence(
+    lt_raw: Any,
+    pen_raw: Any,
+    anom_raw: Any,
+    *,
+    months: int = 12,
+) -> Dict[str, Any]:
+    """Run risk_time_split and extract concise Current-12m vs Historical evidence samples."""
+    import risk_time_split as _rts
+
+    lt_obj = _as_result(lt_raw) if not _is_err(lt_raw) else {}
+    lp = lt_obj.get("profile") if isinstance(lt_obj, Mapping) and isinstance(lt_obj.get("profile"), Mapping) else (lt_obj if isinstance(lt_obj, Mapping) else {})
+    pen_obj = _as_result(pen_raw) if not _is_err(pen_raw) else {}
+    anom_obj = _as_result(anom_raw) if not _is_err(anom_raw) else {}
+
+    dual = _rts.analyze_risk_bundle_dual(
+        litigation_profile=lp if isinstance(lp, Mapping) else None,
+        penalties=pen_obj if isinstance(pen_obj, (Mapping, list)) else None,
+        anomalies=anom_obj if isinstance(anom_obj, (Mapping, list)) else None,
+        months=months,
+    )
+
+    enf_list = lp.get("enforcementList") if isinstance(lp, Mapping) and isinstance(lp.get("enforcementList"), list) else []
+    enf_sp = _rts.split_records_by_recency(
+        enf_list, ("efCaseCreateTime", "caseCreateTime", "publishDate"),
+        case_no_keys=("efCaseNumberDetail", "caseNumber"), months=months,
+    )
+    jd_list = lp.get("jdList") if isinstance(lp, Mapping) and isinstance(lp.get("jdList"), list) else []
+    jd_sp = _rts.split_records_by_recency(
+        jd_list, ("jdPublishDate", "publishDate"), case_no_keys=("jdCaseNumber",), months=months,
+    )
+    ca_list = lp.get("caList") if isinstance(lp, Mapping) and isinstance(lp.get("caList"), list) else []
+    ca_sp = _rts.split_records_by_recency(ca_list, ("caPublishDate", "publishDate"), months=months)
+    kt_list = lp.get("caKaitingList") if isinstance(lp, Mapping) and isinstance(lp.get("caKaitingList"), list) else []
+    kt_sp = _rts.split_records_by_recency(
+        kt_list, ("caPublishDate", "hearingDate", "publishDate"),
+        case_no_keys=("caRelatedCaseNumber", "relatedCaseNumber"), months=months,
+    )
+
+    pen_items = _first_list(pen_obj)
+    pen_sp = _rts.split_records_by_recency(
+        pen_items, ("punishDecisionDate", "decisionDate", "publishDate"), months=months,
+    )
+    anom_items = _first_list(anom_obj)
+    anom_sp = _rts.split_records_by_recency(
+        anom_items, ("createDate", "putDate"), remove_keys=("removeDate",), status_keys=("removeReason",), months=months,
+    )
+
+    def _fmt_enf(items: Sequence[Mapping[str, Any]], bucket: str) -> List[Dict[str, str]]:
+        return [
+            {
+                "date": _text(x.get("efCaseCreateTime") or x.get("_risk_date"), limit=10) or "-",
+                "case_no": _text(x.get("efCaseNumberDetail") or x.get("caseNumber")) or "-",
+                "bucket": bucket,
+            }
+            for x in sorted(items, key=lambda r: str(r.get("_risk_date") or ""), reverse=True)[:10]
+        ]
+
+    def _fmt_jd(items: Sequence[Mapping[str, Any]], bucket: str) -> List[Dict[str, str]]:
+        return [
+            {
+                "date": _text(x.get("jdPublishDate") or x.get("_risk_date"), limit=10) or "-",
+                "case_no": _text(x.get("jdCaseNumber")) or "-",
+                "bucket": bucket,
+            }
+            for x in sorted(items, key=lambda r: str(r.get("_risk_date") or ""), reverse=True)[:10]
+        ]
+
+    def _fmt_ca(items: Sequence[Mapping[str, Any]], bucket: str) -> List[Dict[str, str]]:
+        return [
+            {
+                "date": _text(x.get("caPublishDate") or x.get("_risk_date"), limit=10) or "-",
+                "ca_type": _text(x.get("caType")) or "-",
+                "case_no": _text(x.get("caRelatedCaseNumber")) or "-",
+                "bucket": bucket,
+            }
+            for x in sorted(items, key=lambda r: str(r.get("_risk_date") or ""), reverse=True)[:10]
+        ]
+
+    def _fmt_pen(items: Sequence[Mapping[str, Any]], bucket: str) -> List[Dict[str, str]]:
+        return [
+            {
+                "date": _text(p.get("punishDecisionDate") or p.get("punishDate") or p.get("decisionDate") or p.get("_risk_date"), limit=10) or "-",
+                "authority": _text(p.get("punishAuthority") or p.get("department")) or "-",
+                "type": _text(p.get("punishType")) or "-",
+                "doc_no": _text(p.get("punishId")) or "-",
+                "content": _text(p.get("punishContent") or p.get("illegalFact") or p.get("punishType"), limit=80) or "-",
+                "bucket": bucket,
+            }
+            for p in sorted(items, key=lambda r: str(r.get("_risk_date") or ""), reverse=True)[:10]
+        ]
+
+    def _fmt_anom(items: Sequence[Mapping[str, Any]], bucket: str) -> List[Dict[str, Any]]:
+        return [
+            {
+                "date": _text(a.get("createDate") or a.get("putDate") or a.get("inDate") or a.get("_risk_date"), limit=10) or "-",
+                "remove_date": _text(a.get("removeDate") or a.get("outDate"), limit=10) or "",
+                "authority": _text(a.get("createAuthority") or a.get("putDepartment")) or "-",
+                "reason": _text(a.get("createReason") or a.get("putReason") or a.get("reason"), limit=80) or "-",
+                "removed": bool(str(a.get("removeDate") or a.get("outDate") or "").strip() not in ("", "-", "null", "None")),
+                "bucket": bucket,
+            }
+            for a in sorted(items, key=lambda r: str(r.get("_risk_date") or ""), reverse=True)[:10]
+        ]
+
+    return {
+        "risk_dual_track": dual,
+        "enforcement_current_samples": _fmt_enf(enf_sp["current"], "当前/近12月"),
+        "enforcement_historical_samples": _fmt_enf(enf_sp["historical"], "历史>12月"),
+        "judgment_current_samples": _fmt_jd(jd_sp["current"], "当前/近12月"),
+        "judgment_historical_samples": _fmt_jd(jd_sp["historical"], "历史>12月"),
+        "ca_current_samples": _fmt_ca(ca_sp["current"], "当前/近12月"),
+        "hearing_current_samples": _fmt_ca(kt_sp["current"], "当前/近12月"),
+        "penalties_current_samples": _fmt_pen(pen_sp["current"], "当前/近12月"),
+        "penalties_historical_samples": _fmt_pen(pen_sp["historical"], "历史>12月"),
+        "anomalies_current_samples": _fmt_anom(anom_sp["current"], "当前在列/近12月"),
+        "anomalies_historical_samples": _fmt_anom(anom_sp["historical"], "历史已移出"),
+    }
+
+
 async def _probe_async(enterprise: str) -> Dict[str, Any]:
     errors: List[str] = []
     async with _SiblingClient(["own"]) as cli:
-        sc_res, lt_res, pen_res, anom_res = await asyncio.gather(
-            cli.call("enterprise-risk", "enterprise_risk_insight_score", {"matchKeyword": enterprise, "keywordType": "name"}),
-            cli.call("enterprise-risk", "news_bigdata_litigation_risk_profile", {"matchKeyword": enterprise, "keywordType": "name"}),
-            cli.call("enterprise-risk", "news_bigdata_penalties", {"matchKeyword": enterprise, "keywordType": "name"}),
-            cli.call("enterprise-risk", "news_bigdata_business_anomalies", {"matchKeyword": enterprise, "keywordType": "name"}),
+        lt_res, pen_res, anom_res = await asyncio.gather(
+            cli.call("own", "news_bigdata_litigation_risk_profile", {"matchKeyword": enterprise, "keywordType": "name"}),
+            cli.call("own", "news_bigdata_penalties", {"matchKeyword": enterprise, "keywordType": "name"}),
+            cli.call("own", "news_bigdata_business_anomalies", {"matchKeyword": enterprise, "keywordType": "name"}),
         )
-        for lbl, r in (("风险评分", sc_res), ("诉讼画像", lt_res), ("行政处罚", pen_res), ("经营异常", anom_res)):
+        for lbl, r in (("诉讼画像", lt_res), ("行政处罚", pen_res), ("经营异常", anom_res)):
             if _is_err(r):
                 errors.append(f"{lbl}探测失败: {r.get('_error')}")
 
-        sc = _as_result(sc_res) if not _is_err(sc_res) else {}
-        if not isinstance(sc, Mapping):
-            sc = {}
         lt = _as_result(lt_res) if not _is_err(lt_res) else {}
         lp = lt.get("profile") if isinstance(lt, Mapping) and isinstance(lt.get("profile"), Mapping) else (lt if isinstance(lt, Mapping) else {})
 
-        pen_items = _first_list(pen_res) if not _is_err(pen_res) else []
-        anom_items = _first_list(anom_res) if not _is_err(anom_res) else []
+        pen_obj = _as_result(pen_res) if not _is_err(pen_res) else {}
+        anom_obj = _as_result(anom_res) if not _is_err(anom_res) else {}
+        pen_items = _first_list(pen_obj)
+        anom_items = _first_list(anom_obj)
+        pen_total = max(len(pen_items), _pick_int(pen_obj, "punishmentCount", "total") if isinstance(pen_obj, Mapping) else 0)
+        anom_total = max(len(anom_items), _pick_int(anom_obj, "anomalyCount", "total") if isinstance(anom_obj, Mapping) else 0)
 
-        pen_samples = [
-            {
-                "date": _text(p.get("punishDecisionDate") or p.get("punishDate") or p.get("decisionDate"), limit=10) or "-",
-                "authority": _text(p.get("punishAuthority") or p.get("department")) or "-",
-                "content": _text(p.get("punishContent") or p.get("illegalFact") or p.get("punishType"), limit=64) or "-",
-            }
-            for p in pen_items[:5]
-        ]
-        anom_samples = [
-            {
-                "date": _text(a.get("createDate") or a.get("putDate") or a.get("inDate"), limit=10) or "-",
-                "authority": _text(a.get("createAuthority") or a.get("putDepartment")) or "-",
-                "reason": _text(a.get("createReason") or a.get("putReason") or a.get("reason"), limit=64) or "-",
-                "removed": bool(a.get("removeDate") or a.get("outDate")),
-            }
-            for a in anom_items[:5]
-        ]
+        dual_bundle = _extract_dual_evidence(lt_res, pen_res, anom_res, months=12)
+
+        pen_samples = (dual_bundle["penalties_current_samples"] + dual_bundle["penalties_historical_samples"])[:8]
+        anom_samples = (dual_bundle["anomalies_current_samples"] + dual_bundle["anomalies_historical_samples"])[:8]
 
         judicial = {
             "enforcement": _pick_int(lp, "enforcementTotal", "executedCount", "bzxrCount"),
@@ -396,26 +505,126 @@ async def _probe_async(enterprise: str) -> Dict[str, Any]:
             "limited": _pick_int(lp, "limitedTotal", "limitHighCount", "xgCount"),
             "hearings": _pick_int(lp, "caKaitingTotal", "courtCount", "ktggCount"),
             "judgements": _pick_int(lp, "jdTotal", "judgementCount", "cpwsCount"),
+            "court_announcements": _pick_int(lp, "caTotal", "announcementCount"),
         }
 
         return {
             "enterprise": enterprise,
-            "probed": len(errors) < 4,
-            "risk_score": str(sc.get("score") or sc.get("risk_score") or "-"),
-            "risk_level": _text(sc.get("riskLevel") or sc.get("risk_level") or sc.get("grade")) or "-",
+            "probed": len(errors) < 3,
             "judicial": judicial,
-            "penalties_count": len(pen_items),
+            "penalties_count": pen_total,
             "penalties_samples": pen_samples,
-            "anomalies_count": len(anom_items),
+            "anomalies_count": anom_total,
             "anomalies_samples": anom_samples,
+            "risk_dual_track": dual_bundle["risk_dual_track"],
+            "dual_samples": {
+                "enforcement_current": dual_bundle["enforcement_current_samples"],
+                "enforcement_historical": dual_bundle["enforcement_historical_samples"],
+                "judgment_current": dual_bundle["judgment_current_samples"],
+                "judgment_historical": dual_bundle["judgment_historical_samples"],
+                "ca_current": dual_bundle["ca_current_samples"],
+                "hearing_current": dual_bundle["hearing_current_samples"],
+                "penalties_current": dual_bundle["penalties_current_samples"],
+                "penalties_historical": dual_bundle["penalties_historical_samples"],
+                "anomalies_current": dual_bundle["anomalies_current_samples"],
+                "anomalies_historical": dual_bundle["anomalies_historical_samples"],
+            },
             "errors": errors[:6],
         }
 
 
+def build_dry_run_risk_probe(enterprise: str) -> Dict[str, Any]:
+    """Deterministic offline sample probe with realistic Current-12m vs Historical dual-track split."""
+    import datetime as _dt
+    today = _dt.date.today()
+    cur_date_1 = (today - _dt.timedelta(days=45)).isoformat()
+    cur_date_2 = (today - _dt.timedelta(days=110)).isoformat()
+    hist_date_1 = (today - _dt.timedelta(days=520)).isoformat()
+    hist_date_2 = (today - _dt.timedelta(days=760)).isoformat()
+
+    fake_lit = {
+        "edTotal": 0,
+        "limitedTotal": 0,
+        "enforcementTotal": 2,
+        "enforcementList": [
+            {"efCaseCreateTime": hist_date_1, "efCaseNumberDetail": f"({hist_date_1[:4]})京0108执1024号"},
+            {"efCaseCreateTime": hist_date_2, "efCaseNumberDetail": f"({hist_date_2[:4]})京0108执0388号"},
+        ],
+        "jdTotal": 4,
+        "jdList": [
+            {"jdPublishDate": cur_date_1, "jdCaseNumber": f"({cur_date_1[:4]})京0108民初4211号"},
+            {"jdPublishDate": hist_date_1, "jdCaseNumber": f"({hist_date_1[:4]})京0108民初1902号"},
+        ],
+        "caTotal": 2,
+        "caList": [
+            {"caPublishDate": cur_date_2, "caType": "起诉状副本及开庭传票"},
+        ],
+        "caKaitingTotal": 2,
+        "caKaitingList": [
+            {"caPublishDate": cur_date_2, "caRelatedCaseNumber": f"({cur_date_2[:4]})京0108民初4211号", "caType": "开庭公告"},
+        ],
+    }
+    fake_pen = {
+        "punishmentCount": 1,
+        "punishmentList": [
+            {
+                "punishDecisionDate": hist_date_1,
+                "punishAuthority": "市市场监督管理局",
+                "punishType": "广告合规",
+                "punishId": "京市监处罚〔2025〕0108号",
+                "punishContent": "宣传用语不规范行政处罚（样例）",
+            }
+        ],
+    }
+    fake_anom = {
+        "anomalyCount": 1,
+        "anomalyList": [
+            {
+                "createDate": hist_date_2,
+                "removeDate": hist_date_1,
+                "createAuthority": "市市场监督管理局",
+                "createReason": "登记住所无法联系（样例）",
+                "removeReason": "依法办理住所变更登记后移出",
+            }
+        ],
+    }
+    dual_bundle = _extract_dual_evidence(fake_lit, fake_pen, fake_anom, months=12)
+    return {
+        "enterprise": enterprise,
+        "probed": True,
+        "judicial": {
+            "enforcement": 2,
+            "dishonest": 0,
+            "limited": 0,
+            "hearings": 2,
+            "judgements": 4,
+            "court_announcements": 2,
+        },
+        "penalties_count": 1,
+        "penalties_samples": dual_bundle["penalties_current_samples"] + dual_bundle["penalties_historical_samples"],
+        "anomalies_count": 1,
+        "anomalies_samples": dual_bundle["anomalies_current_samples"] + dual_bundle["anomalies_historical_samples"],
+        "risk_dual_track": dual_bundle["risk_dual_track"],
+        "dual_samples": {
+            "enforcement_current": dual_bundle["enforcement_current_samples"],
+            "enforcement_historical": dual_bundle["enforcement_historical_samples"],
+            "judgment_current": dual_bundle["judgment_current_samples"],
+            "judgment_historical": dual_bundle["judgment_historical_samples"],
+            "ca_current": dual_bundle["ca_current_samples"],
+            "hearing_current": dual_bundle["hearing_current_samples"],
+            "penalties_current": dual_bundle["penalties_current_samples"],
+            "penalties_historical": dual_bundle["penalties_historical_samples"],
+            "anomalies_current": dual_bundle["anomalies_current_samples"],
+            "anomalies_historical": dual_bundle["anomalies_historical_samples"],
+        },
+        "errors": [],
+    }
+
+
 def probe_risk_corroboration(enterprise: str) -> Dict[str, Any]:
-    """Synchronously cross-probe enterprise-risk MCP to corroborate negative news headlines."""
+    """Synchronously probe news-mcp-server judicial/regulatory tools with Current vs Historical dual-track split."""
     if not enterprise or enterprise == "-":
-        return {"enterprise": "", "probed": False, "judicial": {}, "penalties_count": 0, "anomalies_count": 0, "errors": []}
+        return {"enterprise": "", "probed": False, "judicial": {}, "penalties_count": 0, "anomalies_count": 0, "risk_dual_track": {}, "dual_samples": {}, "errors": []}
     try:
         return asyncio.run(_probe_async(enterprise))
     except Exception as exc:
@@ -425,5 +634,7 @@ def probe_risk_corroboration(enterprise: str) -> Dict[str, Any]:
             "judicial": {},
             "penalties_count": 0,
             "anomalies_count": 0,
-            "errors": [f"跨风控MCP实锤核验异常: {exc}"],
+            "risk_dual_track": {},
+            "dual_samples": {},
+            "errors": [f"司法与监管公开记录核对异常: {exc}"],
         }

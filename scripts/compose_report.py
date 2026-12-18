@@ -28,13 +28,9 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 def render_html(payload): return ''
 def render_markdown(payload): return ''
 def html_to_pdf(h, p): return None
-# V2 compatibility guard: legacy V1 report.html/report.md renderer removed.
-def render_html(payload): return ''
-def render_markdown(payload): return ''
-def html_to_pdf(h, p): return None
 
 
-
+from common import billing_unconfirmed
 from common import REPORT_BANNER, REPORT_TYPE, attach_pagination, call_tool_once, collect_detail_pages, die, json_dumps, load_json_file, paid_call_scope, print_json
 import mcp_client
 from news_conclusions import synthesize_news_conclusions
@@ -43,7 +39,7 @@ def prepare_draft(payload): return payload
 from news_crisis_model import build_news_crisis_model
 from news_hygiene import clean_news_payload
 from news_forensics import build_news_forensics
-from news_cross_probe import probe_risk_corroboration
+from news_cross_probe import build_dry_run_risk_probe, probe_risk_corroboration
 from deliver_news_workbook import build_news_workbook
 from deliver_news_monitor import render_news_monitor_html, write_news_monitor_html
 from deliver_news_crisis_docx import build_news_crisis_docx
@@ -57,7 +53,7 @@ def _safe_filename(name: str) -> str:
 
 
 def generate_deliverables(payload: Dict[str, Any], out_dir: pathlib.Path) -> List[Dict[str, str]]:
-    """Produce Crisis Brief (.docx), Monitor Board (.html) & Exposure Ledger (.xlsx)."""
+    """Produce Word Crisis Brief (.docx) with in-memory SVG chart rasterization (V3: Word + data.json only)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     subject = payload.get("subject") or {}
     ds = payload.get("data_source") or {}
@@ -72,16 +68,11 @@ def generate_deliverables(payload: Dict[str, Any], out_dir: pathlib.Path) -> Lis
         )
     safe_name = _safe_filename(str(subject.get("enterprise") or subject.get("match_raw") or "目标企业"))
     docx_path = out_dir / f"舆情声誉危机应对专报_{safe_name}.docx"
-    html_path = out_dir / f"舆情声誉与负面预警看板_{safe_name}.html"
-    xlsx_path = out_dir / f"舆情监控与负面台账_{safe_name}.xlsx"
+    # Render monitor HTML strictly in memory to extract pre-rendered ECharts SVGs for 2x Retina Word charts
     monitor_html = render_news_monitor_html(payload)
-    html_path.write_text(monitor_html, encoding="utf-8")
     build_news_crisis_docx(payload, docx_path, cockpit_html=monitor_html)
-    build_news_workbook(payload, xlsx_path)
     deliverables = [
         {"kind": "docx", "title": "舆情声誉危机应对专报（Word DOCX）", "path": str(docx_path)},
-        {"kind": "monitor_html", "title": "舆情声誉与负面预警看板（HTML）", "path": str(html_path)},
-        {"kind": "xlsx", "title": "舆情监控与负面台账（Excel）", "path": str(xlsx_path)},
     ]
     payload["deliverables"] = deliverables
     return deliverables
@@ -129,6 +120,8 @@ def _is_empty_response(value: Any) -> bool:
 
 def _is_api_error(value: Any) -> bool:
     """Return True only for failed calls; platform empty-data text is not an error."""
+    if isinstance(value, dict) and any(value.get(key) not in (None, "", False) for key in ("_error", "error")):
+        return True
     if value is None or _is_empty_response(value):
         return False
     if isinstance(value, str):
@@ -139,8 +132,6 @@ def _is_api_error(value: Any) -> bool:
         ))
     if isinstance(value, dict):
         if value.get("isError") is True or value.get("is_error") is True or value.get("success") is False:
-            return True
-        if any(value.get(key) not in (None, "", False) for key in ("_error", "error")):
             return True
         code = value.get("code")
         if code not in (None, 0, "0", 200, "200", 10001, "10001"):
@@ -197,7 +188,7 @@ def _meaningful_row(row: Mapping[str, Any]) -> bool:
 
 def _attach_call_status(report: Dict[str, Any], calls: Mapping[str, Any]) -> Dict[str, Any]:
     """Disclose failed and genuine-empty domains without exposing upstream details."""
-    failed = [name for name, payload in calls.items() if _is_api_error(payload)]
+    failed = [name for name, payload in calls.items() if not billing_unconfirmed(payload) and _is_api_error(payload)]
     empty = [name for name, payload in calls.items() if not _is_api_error(payload) and _is_empty_response(payload)]
     source = report.setdefault("data_source", {})
     source["failed_products"] = failed
@@ -247,6 +238,9 @@ def _int(value: Any) -> Optional[int]:
 def _safe_call(tool: str, arguments: Dict[str, Any]) -> Any:
     try:
         result = call_tool_once(mcp_client.call_tool, tool, arguments)
+        pending = billing_unconfirmed(result)
+        if pending:
+            return pending
         # Detect API error responses (405, etc.) and return error marker
         if _is_api_error(result):
             return {"_error": "API错误", "_raw": result}
@@ -425,13 +419,14 @@ def build_metrics(stats: Mapping[str, Any], list_total: Any, core: Optional[Mapp
 
 
 def build_caliber(subject: Mapping[str, Any], sentiment: Optional[int]) -> Dict[str, Any]:
-    sentiment_hint = f"；明细筛选：情感={SENTIMENT_LABELS.get(sentiment, '未知')}" if sentiment is not None else ""
+    sentiment_hint = f"；明细筛选：情感={SENTIMENT_LABELS.get(sentiment, '未知')}" if sentiment is not None else "；同步覆盖综合多页与负面专项切片"
     return {
         "match_target": subject.get("enterprise") or subject.get("match_raw"),
-        "match_type": f"舆情数据按企业主体匹配；明细支持按情感标签过滤{sentiment_hint}",
-        "data_scope": "舆情情感统计（4类情感+趋势）、舆情明细列表",
-        "products": ["舆情统计", "舆情明细", "关键词模糊查询企业"],
-        "limit": "数据来自公开新闻舆情；情感为上游模型标签，未逐条人工核验；趋势序列与统计总量口径可能不一致。媒体条数不等于独立事件数，同题转载与重复收录未做事件级合并。",
+        "match_type": f"舆情数据按企业主体匹配{sentiment_hint}",
+        "data_scope": "全量舆情情感统计（4类情感+12个月趋势）、多页近期综合与负面专项舆情明细、同题转载归并，以及当前存续/近12个月 vs 历史司法与监管公开记录核对",
+        "reference_basis": "公开新闻媒体报道、企业舆情情感极性与趋势统计，以及公开司法诉讼、失信限高、行政处罚与经营异常名录。",
+        "products": ["舆情统计", "舆情明细", "关键词模糊查询企业", "法律诉讼风险画像", "行政处罚", "经营异常"],
+        "limit": "数据来自公开新闻舆情与公开司法/监管渠道；情感标签由算法标注，需结合原文核验；媒体条数不等于独立事件数，系统已按同题转载自动归并并保留精确传播计数，并严格区分当前存续/近12个月风险与12个月前历史记录。",
     }
 
 
@@ -634,14 +629,14 @@ def _series_trend(rows: List[Mapping[str, Any]], series_key: str, as_of_month: O
             partial_period = _text(points[-1][0])
             points = complete
     if len(points) < 3:
-        return {"insufficient": "有数据的月份不足 3 期，未作趋势研判", "partial_period": partial_period}
+        return {"insufficient": "有数据的月份不足 3 期，未作趋势判断", "partial_period": partial_period}
 
     last_period, last_n, last_idx = points[-1]
     prev_period, prev_n, prev_idx = points[-2]
     if as_of_month is not None and last_idx is not None and last_idx < as_of_month - 2:
-        return {"insufficient": f"最新数据止于 {_text(last_period)}，距报告期超过 2 个月，不作近月趋势研判", "partial_period": partial_period}
+        return {"insufficient": f"最新数据止于 {_text(last_period)}，距报告期超过 2 个月，不作近月趋势判断", "partial_period": partial_period}
     if min(last_n, prev_n) < 5:
-        return {"insufficient": "近两个有数据月份数量过少（<5 条/月），未作趋势研判", "partial_period": partial_period}
+        return {"insufficient": "近两个有数据月份数量过少（<5 条/月），未作趋势判断", "partial_period": partial_period}
 
     peak_idx = max(range(len(points)), key=lambda i: points[i][1])
     pct = (last_n - prev_n) / prev_n * 100 if prev_n > 0 else 0.0
@@ -726,7 +721,7 @@ def build_insights(subject: Mapping[str, Any], core: Mapping[str, Any], metrics:
             "evidence": f"中性标签 {neu} 条{neu_share}。",
             "interpretation": "中性仅是情感模型分类，不足以证明报道为事实陈述，也不能据此评价品牌传播效果。",
         })
-    # 负面情感趋势研判（multi-line 中负面序列）
+    # 负面情感趋势判断（multi-line 中负面序列）
     trend_rows = core.get("sentiment_trend") or []
     if trend_rows:
         ta = _series_trend(trend_rows, "负面", as_of_month)
@@ -819,9 +814,19 @@ def build_dry_run_payload(
     report = apply_content_review(_assemble(subject, core, metrics, dry_run=True, sentiment=sentiment))
     report.setdefault("data_source", {})["data_hygiene"] = _public_hygiene_audit(hygiene_full)
     report["data_source"]["enabled_modules"] = {"deep_probe_enabled": bool(deep_probe)}
+    probe_res: Optional[Dict[str, Any]] = None
+    if deep_probe:
+        probe_res = build_dry_run_risk_probe(subject.get("enterprise") or raw)
+        report["risk_dual_track"] = dict(probe_res.get("risk_dual_track") or {})
+        report["data_source"]["products"] = list(report["data_source"].get("products") or []) + [
+            {"name": "法律诉讼风险画像", "product_id": "66bb1aa834d3cd3e43928163"},
+            {"name": "行政处罚", "product_id": "66a24a59515324c521d6610d"},
+            {"name": "经营异常", "product_id": "66a248f381d41651f2689d95"},
+        ]
     report.setdefault("core_analysis", {})["news_forensics"] = build_news_forensics(
         report,
         hygiene=hygiene_full,
+        probe_result=probe_res,
         dry_run=True,
         deep_probe_enabled=bool(deep_probe),
     )
@@ -975,19 +980,180 @@ def apply_content_review(report: Mapping[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def validate_detail_budget(page_size: int, max_pages: int) -> None:
+    if type(max_pages) is not int or max_pages < 1:
+        raise ValueError("max_pages 必须为正整数")
+    if type(page_size) is not int or not 1 <= page_size <= 50:
+        raise ValueError("page_size 必须在 1 到 50 之间")
+
+
+def _collect_compare_slices(
+    recent_args: Dict[str, Any], negative_args: Dict[str, Any], max_pages: int,
+) -> tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    """Use the two first pages to allocate a fixed budget for one company."""
+    first_pages: Dict[Optional[int], Any] = {}
+
+    def fetch(tool: str, arguments: Dict[str, Any]) -> Any:
+        if arguments["pageIndex"] != 1:
+            return _safe_call(tool, arguments)
+        sentiment = arguments.get("sentimentLabel")
+        if sentiment not in first_pages:
+            first_pages[sentiment] = _safe_call(tool, arguments)
+        return first_pages[sentiment]
+
+    def collect(arguments: Dict[str, Any], budget: int) -> Dict[str, Any]:
+        return collect_detail_pages(
+            fetch, T_LIST, arguments, max_pages=budget,
+            get_rows=_first_list, get_total=_safe_total, is_error=_is_api_error,
+        )
+
+    def required_pages(meta: Dict[str, Any]) -> Optional[int]:
+        if meta["source_exhausted"]:
+            return 1
+        if meta["stop_reason"] == "max_pages" and not meta["short_pages"]:
+            return meta["total_pages"]
+        return None
+
+    recent = collect(recent_args, 1)
+    recent_meta = recent["_pagination"]
+    if recent_meta["stop_reason"] == "billing_unconfirmed":
+        return recent, None
+    negative = collect(negative_args, 1)
+    negative_meta = negative["_pagination"]
+    if negative_meta["stop_reason"] == "billing_unconfirmed":
+        return recent, negative
+
+    recent_goal = required_pages(recent_meta)
+    negative_goal = required_pages(negative_meta)
+    recent_budget = (max_pages + 1) // 2
+    if recent_goal is not None:
+        recent_budget = min(recent_budget, recent_goal)
+    negative_budget = max_pages - recent_budget
+    if negative_goal is not None:
+        # Close a one- or two-page gap when possible. A larger shortfall
+        # keeps the split so the comprehensive comparison retains evidence.
+        if negative_goal <= negative_budget + 2:
+            negative_budget = min(negative_goal, max_pages - 1)
+
+    # Finish the negative slice first. If billing is pending, keep the
+    # first comprehensive page and end this enterprise's detail collection.
+    if negative_budget > 1 and negative_meta["stop_reason"] == "max_pages":
+        negative = collect(negative_args, negative_budget)
+        if "checkpoint_pages" in negative_meta:
+            from page_checkpoint import account_for_probe
+            account_for_probe(negative["_pagination"], negative_meta)
+        if negative["_pagination"]["stop_reason"] == "billing_unconfirmed":
+            return recent, negative
+    recent_budget = max_pages - negative_budget
+    if recent_goal is not None:
+        recent_budget = min(recent_budget, recent_goal)
+    if recent_budget > 1 and recent_meta["stop_reason"] == "max_pages":
+        recent = collect(recent_args, recent_budget)
+        if "checkpoint_pages" in recent_meta:
+            from page_checkpoint import account_for_probe
+            account_for_probe(recent["_pagination"], recent_meta)
+    return recent, negative
+
+
+def collect_news_slices(
+    arguments: Dict[str, Any], max_pages: int, *, favor_negative: bool = False, adapt_negative: bool = False,
+    comprehensive_only: bool = False,
+) -> tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    """Collect both scopes within one enterprise's active paid_call_scope."""
+    validate_detail_budget(arguments["pageSize"], max_pages)
+    recent_args = arguments
+    neg_args = {**arguments, "sentimentLabel": 0}
+    if adapt_negative and max_pages > 2 and not comprehensive_only:
+        return _collect_compare_slices(recent_args, neg_args, max_pages)
+
+    def comprehensive(budget: int) -> Dict[str, Any]:
+        return collect_detail_pages(
+            _safe_call, T_LIST, recent_args,
+            get_rows=_first_list, get_total=_safe_total, is_error=_is_api_error,
+            max_pages=budget,
+        )
+
+    if comprehensive_only:
+        return comprehensive(max_pages), None
+
+    recent_budget = (max_pages + 1) // 2
+    if favor_negative:
+        recent_budget = max(1, min(2, max_pages // 3))
+    recent = comprehensive(recent_budget)
+    recent_meta = recent["_pagination"]
+    if max_pages == 1 or recent_meta["stop_reason"] == "billing_unconfirmed":
+        return recent, None
+
+    negative_budget = max_pages - recent_budget
+    if recent_meta["source_exhausted"]:
+        recent_pages = recent_meta["pages_fetched"]
+        recent_meta.update(max_pages=recent_pages, call_budget=recent_pages, base_max_pages=recent_pages)
+        negative_budget = max_pages - recent_pages
+    negative = collect_detail_pages(
+        _safe_call, T_LIST, neg_args,
+        get_rows=_first_list, get_total=_safe_total, is_error=_is_api_error,
+        max_pages=negative_budget,
+    )
+
+    negative_meta = negative["_pagination"]
+    if (recent_meta["stop_reason"] == "max_pages" and negative_meta["source_exhausted"]
+            and negative_meta["pages_fetched"] < negative_budget):
+        # Startup pages are replayed from this report's paid-call cache.
+        # Only subsequent page requests consume the unused negative-page budget.
+        negative_pages = negative_meta["pages_fetched"]
+        negative_meta.update(max_pages=negative_pages, call_budget=negative_pages, base_max_pages=negative_pages)
+        recent = comprehensive(max_pages - negative_pages)
+        if "checkpoint_pages" in recent_meta:
+            from page_checkpoint import account_for_probe
+            account_for_probe(recent["_pagination"], recent_meta)
+    return recent, negative
+
+
+def _merge_news_slices(primary: Any, extra_neg: Any) -> Any:
+    """Merge multi-page recent news list with dedicated negative-slice rows while preserving primary total."""
+    p_rows = _first_list(primary)
+    n_rows = _first_list(extra_neg)
+    if not (p_rows or n_rows):
+        return primary
+    out = dict(primary) if isinstance(primary, dict) and not _is_api_error(primary) else {}
+    merged_rows: List[Any] = []
+    seen_keys: set[tuple[str, ...]] = set()
+    for row in list(p_rows) + list(n_rows):
+        if not isinstance(row, Mapping):
+            continue
+        # Preserve distinct outlets/dates so clean_news_payload can count cross-media reprints,
+        # while dropping exact identical item duplicates retrieved in both recent & negative slices.
+        dedup_k: tuple[str, ...] = (
+            _text(row.get("newsTitle") or row.get("title")),
+            _text(row.get("newsSource") or row.get("source")),
+            _text(row.get("newsPublishTime") or row.get("publishTime"))[:10],
+            _text(row.get("newsLink") or row.get("link")),
+        )
+        if not any(dedup_k):
+            dedup_k = (json.dumps(dict(row), sort_keys=True, ensure_ascii=False),)
+        if dedup_k in seen_keys:
+            continue
+        seen_keys.add(dedup_k)
+        merged_rows.append(dict(row))
+    out["resultList"] = merged_rows
+    p_tot = _safe_total(primary)
+    if p_tot is not None:
+        out["total"] = p_tot
+    return out
+
+
 @paid_call_scope
 def build_payload(
     raw: str,
     keyword_type: str,
     sentiment: Optional[int],
     page_size: int,
-    max_pages: int = 1,
+    max_pages: int = 6,
     *,
-    deep_probe: bool = False,
+    deep_probe: bool = True,
     probe_top: int = 10,
 ) -> Dict[str, Any]:
-    if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
-        raise ValueError("max_pages 必须为正整数")
+    validate_detail_budget(page_size, max_pages)
     resolved = resolve_enterprise_name(raw)
     if resolved.get("requires_confirmation"):
         subject = build_subject(raw, resolved, keyword_type, sentiment)
@@ -999,19 +1165,38 @@ def build_payload(
     mk_args: Dict[str, Any] = {"matchKeyword": enterprise, "keywordType": keyword_type}
 
     stats = _safe_call(T_STATS, mk_args)
+    pagination_sources: Dict[str, Any] = {}
+    neg_slice_meta: Dict[str, Any] = {}
 
-    list_args: Dict[str, Any] = {"matchKeyword": enterprise, "keywordType": keyword_type, "pageSize": page_size}
     if sentiment is not None:
-        list_args["sentimentLabel"] = sentiment
-    news_list = collect_detail_pages(
-        _safe_call, T_LIST, list_args,
-        get_rows=_first_list, get_total=_safe_total, is_error=_is_api_error,
-        max_pages=max_pages,
-    )
-    list_total = _safe_total(news_list) if isinstance(news_list, dict) else None
+        list_args: Dict[str, Any] = {
+            "matchKeyword": enterprise, "keywordType": keyword_type,
+            "pageSize": page_size, "sentimentLabel": sentiment,
+        }
+        news_list_raw = collect_detail_pages(
+            _safe_call, T_LIST, list_args,
+            get_rows=_first_list, get_total=_safe_total, is_error=_is_api_error,
+            max_pages=max_pages,
+        )
+        pagination_sources["舆情明细"] = news_list_raw
+        list_total = _safe_total(news_list_raw) if isinstance(news_list_raw, dict) else None
+    else:
+        recent_list, neg_list = collect_news_slices({**mk_args, "pageSize": page_size}, max_pages)
+        pagination_sources["近期综合舆情明细"] = recent_list
+        list_total = _safe_total(recent_list)
 
-    # First-step MCP data hygiene: collapse syndicated multi-media duplicates while preserving reprint counts
-    news_list, hygiene_full = clean_news_payload(news_list, dataset="舆情明细")
+        if neg_list is not None:
+            pagination_sources["负面舆情专项切片"] = neg_list
+            npag = neg_list["_pagination"]
+            neg_slice_meta = {
+                "upstream_total": npag["upstream_total"],
+                "pages_fetched": npag["pages_fetched"],
+                "rows_fetched": npag["rows_scanned"],
+            }
+        news_list_raw = _merge_news_slices(recent_list, neg_list)
+
+    # First-step data hygiene: collapse syndicated multi-media duplicates while preserving reprint counts
+    news_list, hygiene_full = clean_news_payload(news_list_raw, dataset="舆情明细")
 
     subject = build_subject(raw, resolved, keyword_type, sentiment)
     core = build_core_analysis(stats, news_list, sentiment, subject.get("enterprise") or enterprise)
@@ -1020,14 +1205,29 @@ def build_payload(
     _enrich_metrics_with_profile(metrics, resolved.get("record") if isinstance(resolved, dict) else None)
     report = _attach_call_status(
         _assemble(subject, core, metrics, dry_run=False, sentiment=sentiment),
-        {"舆情统计": stats, "舆情明细": news_list},
+        {"舆情统计": stats, **pagination_sources},
     )
     report = apply_content_review(report)
-    report = attach_pagination(report, {"舆情明细": news_list})
+    report = attach_pagination(report, pagination_sources)
+    if neg_slice_meta:
+        report.setdefault("data_source", {})["negative_slice"] = neg_slice_meta
 
     probe_res: Optional[Dict[str, Any]] = None
     if deep_probe and probe_top > 0:
         probe_res = probe_risk_corroboration(enterprise)
+        if isinstance(probe_res, Mapping) and probe_res.get("risk_dual_track"):
+            report["risk_dual_track"] = dict(probe_res["risk_dual_track"])
+        ds_prods = list(report.setdefault("data_source", {}).get("products") or [])
+        existing_pids = {str(p.get("product_id")) for p in ds_prods if isinstance(p, Mapping)}
+        for nm, pid in (
+            ("法律诉讼风险画像", "66bb1aa834d3cd3e43928163"),
+            ("行政处罚", "66a24a59515324c521d6610d"),
+            ("经营异常", "66a248f381d41651f2689d95"),
+        ):
+            if pid not in existing_pids:
+                ds_prods.append({"name": nm, "product_id": pid})
+        report["data_source"]["products"] = ds_prods
+
     report.setdefault("core_analysis", {})["news_forensics"] = build_news_forensics(
         report,
         hygiene=hygiene_full,
@@ -1050,19 +1250,21 @@ def main() -> None:
     parser.add_argument("--keyword-type", default="name", help="主体类型：name/nameId/regNumber/socialCreditCode")
     parser.add_argument("--sentiment", type=int, default=None, choices=[0, 1, 2, 3], help="舆情明细情感过滤：0=负面/1=正面/2=中性/3=未知")
     parser.add_argument("--page-size", type=int, default=50, help="舆情明细分页大小（最多 50）")
-    parser.add_argument("--max-pages", type=int, default=1, help="舆情明细最多付费翻页数（默认 1；仅在明确需要更多结论/证据时增大）")
+    parser.add_argument("--max-pages", type=int, default=6, help="单企舆情明细综合与负面合计页数上限（默认 6）")
     parser.add_argument("--dry-run", action="store_true", help="不调用真实 MCP，使用样例数据组装报告骨架")
     parser.add_argument("--output", help="输出 JSON 路径；省略则打印到 stdout")
     parser.add_argument("--report-output", help="同时输出 HTML 报告（.html）与 Markdown 报告（.md）")
     parser.add_argument("--pdf-output", help="额外输出 PDF 报告（.pdf）；需要 Playwright + Chromium")
-    parser.add_argument("--probe-top", type=int, default=10, help="L4跨风控MCP实锤核验上限参数（默认10）")
-    parser.add_argument("--no-deep-probe", action="store_true", help="禁用L4跨风控MCP司法/监管实锤核验（交付物自动隐藏对应板块与章节）")
+    parser.add_argument("--probe-top", type=int, default=10, help="L4跨风控MCP公开记录核对上限参数（默认10）")
+    parser.add_argument("--no-deep-probe", action="store_true", help="禁用L4跨风控MCP司法/监管公开记录核对（交付物自动隐藏对应板块与章节）")
     parser.add_argument("--no-deliverables", action="store_true", help="跳过生成舆情危机专报 DOCX、预警看板 HTML 与 Excel")
     args = parser.parse_args()
 
     if not args.dry_run:
-        if args.max_pages is not None and args.max_pages < 1:
-            die("--max-pages 必须为正整数")
+        try:
+            validate_detail_budget(args.page_size, args.max_pages)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     if args.dry_run:
         payload = build_dry_run_payload(

@@ -70,8 +70,8 @@ _TONE_STYLE: Dict[str, Tuple[str, str]] = {
 _HL_TOKEN_RE = re.compile(
     r"(?P<tag>【[^】]{1,42}】)"
     r"|(?P<warn>中关注|需人工复核|审慎核查|公开性边界|统计口径分层|纯情绪噪音|同题转载)"
-    r"|(?P<risk>高关注|红色预警|危机拐点|负面舆情|司法实锤|实锤共振|失信被执行人?|限制高消费|破产重整|债务违约|监管处罚|负面)"
-    r"|(?P<up>高置信(?:（[^）]{1,18}）|\([^)]{1,18}\))?|已核查处理|情绪平稳|未见司法实锤|正面)"
+    r"|(?P<risk>高关注|危机拐点|负面舆情|司法记录|同期有公开记录|失信被执行人?|限制高消费|破产重整|债务违约|监管处罚|负面)"
+    r"|(?P<up>已核查处理|情绪平稳|未见司法记录|正面)"
     r"|(?P<act>原件核验|升级风控|公关口径|分级应对|追溯首发|重点核实|监测预警)"
     r"|(?P<kw>「[^」]{1,42}」)"
     r"|(?P<num>(?:约\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:亿元|万元|万|%|x|倍|项|条|篇|家|次|个年度|个月|天|年))|\b20\d{2}-\d{2}-\d{2}\b)"
@@ -97,6 +97,7 @@ def _clean_text(val: Any, default: str = "-") -> str:
     else:
         txt = str(val)
     txt = sanitize_scope_copy(txt)
+    txt = re.sub(r"\*\*([^*]+?)\*\*", r"\1", txt)
     txt = re.sub(r"\s+", " ", txt).strip()
     return txt or default
 
@@ -484,6 +485,10 @@ def _build_cover_bg_svg() -> str:
     )
 
 
+from chart_evidence import bind_chart_sources, launch_chart_browser
+
+
+@bind_chart_sources
 def _rasterize_svgs_to_png_bytes(items: Sequence[Tuple[str, str, int]]) -> Dict[str, bytes]:
     """Batch-render (key, svg_str, css_width_px) into 2x Retina PNG bytes in ONE Playwright pass."""
     if not items:
@@ -503,7 +508,7 @@ def _rasterize_svgs_to_png_bytes(items: Sequence[Tuple[str, str, int]]) -> Dict[
     doc_html = (
         "<!doctype html><html><head><meta charset='utf-8'><style>"
         "body{margin:0;padding:12px;background:#ffffff;"
-        "font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;}"
+        "font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC','WenQuanYi Micro Hei',sans-serif;}"
         ".svg-wrap{margin-bottom:16px;}"
         ".svg-wrap svg{display:block;width:100%;height:auto;}"
         "</style></head><body>" + "".join(blocks) + "</body></html>"
@@ -515,10 +520,7 @@ def _rasterize_svgs_to_png_bytes(items: Sequence[Tuple[str, str, int]]) -> Dict[
 
     png_map: Dict[str, bytes] = {}
     with sync_playwright() as p:
-        try:
-            browser = p.chromium.launch(channel="chrome", headless=True)
-        except Exception:
-            browser = p.chromium.launch(headless=True)
+        browser = launch_chart_browser(p)
         try:
             ctx = browser.new_context(viewport={"width": 1080, "height": 1400}, device_scale_factor=2)
             page = ctx.new_page()
@@ -668,9 +670,9 @@ def _add_cover_page(
     p_sub.paragraph_format.space_after = Pt(14)
     _style_run(p_sub.add_run("舆情声誉危机应对与负面核查专报"), size=15.5, bold=True, color="D6E7FA")
 
-    pillars = ["负面原值单列预警", "敏感议题与转载放大", "媒体来源与传播脉络"]
+    pillars = ["负面报道数单独统计预警", "敏感议题与转载放大", "媒体来源与传播脉络"]
     if deep_on:
-        pillars.append("司法监管实锤核验")
+        pillars.append("司法与监管记录核查")
     p_pil = doc.add_paragraph()
     p_pil.paragraph_format.space_before = Pt(0)
     p_pil.paragraph_format.space_after = Pt(8)
@@ -688,7 +690,7 @@ def _add_cover_page(
     p_gap.paragraph_format.line_spacing = Pt(1)
     p_gap.paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
 
-    status_lbl = "离线样例演练数据" if dry_run else "公开新闻媒体与企业风控公示实采"
+    status_lbl = "离线样例演练数据" if dry_run else "公开新闻媒体与企业司法与监管公示"
     colophon_rows = [
         ("监测主体", subject_name),
         ("预警评级", _clean_text(alert_level, "-")),
@@ -738,10 +740,32 @@ def _add_cover_page(
     p_foot.paragraph_format.space_before = Pt(10)
     p_foot.paragraph_format.space_after = Pt(0)
     _style_run(
-        p_foot.add_run("本专报严格保留原始负面舆情计数（绝不以正面声量净额抵消），供公关危机应对、法务与风控研判参考。"),
+        p_foot.add_run("负面报道按来源披露的数量单独统计。报告也列出可供查阅的司法与监管记录。"),
         size=8.0,
         color="6D8FB8",
     )
+
+
+def _add_data_insights_block(doc: docx.Document, payload: Optional[Mapping[str, Any]]) -> bool:
+    """Render unified executive-grade 2-tier 「数据洞察」 cards."""
+    if not isinstance(payload, Mapping):
+        return False
+    try:
+        from data_insights_engine import build_data_insights, tokenize_insight_sentence
+        from report_layout_flow import render_docx_data_insights_section
+    except Exception:
+        return False
+    items = build_data_insights(payload)
+    if not items:
+        return False
+    created = render_docx_data_insights_section(
+        doc,
+        items,
+        tokenizer=tokenize_insight_sentence,
+        compact=True,
+        heading_space_before_pt=5.0,
+    )
+    return bool(created)
 
 
 def _add_executive_summary_page(
@@ -752,12 +776,14 @@ def _add_executive_summary_page(
     exec_cards: Sequence[Mapping[str, str]],
     toc_titles: Sequence[str],
     alert_level: str,
+    payload: Optional[Mapping[str, Any]] = None,
+    verdict_callout: Optional[Tuple[str, Sequence[str], str, str]] = None,
 ) -> None:
-    """Render Page 2 Executive Summary: 4-KPI Strip + 2x2 Verdict Cards + Chapter Directory."""
+    """Render Page 2 Executive Summary: 4-KPI Strip + Verdict Banner + One-Sentence Data Insights + Chapter Directory."""
     _add_section_heading(
         doc,
-        "执行摘要与报告导览",
-        "提炼负面声量核心基线、危机拐点与司法实锤核验研判及全报告章节导览，便于管理层与公关快速响应。",
+        "报告总览与导览",
+        "提炼负面声量核心基线、一句式数据洞察与全报告章节导览，便于管理层与公关快速响应。",
     )
 
     ktbl = doc.add_table(rows=1, cols=4)
@@ -786,67 +812,33 @@ def _add_executive_summary_page(
 
     sp2 = doc.add_paragraph()
     sp2.paragraph_format.space_before = Pt(0)
-    sp2.paragraph_format.space_after = Pt(6)
+    sp2.paragraph_format.space_after = Pt(5)
 
-    p_hdr = doc.add_paragraph()
-    p_hdr.paragraph_format.space_before = Pt(2)
-    p_hdr.paragraph_format.space_after = Pt(5)
-    p_hdr.paragraph_format.keep_with_next = True
-    _style_run(p_hdr.add_run("核心舆情研判摘要"), size=10.8, bold=True, color=_NAVY)
+    if verdict_callout:
+        vc_title, vc_lines, vc_bg, vc_bdr = verdict_callout
+        _add_callout(doc, vc_title, vc_lines, bg_hex=vc_bg, border_hex=vc_bdr)
 
-    cards_list = list(exec_cards or [])[:4]
-    if cards_list:
-        n_rows = (len(cards_list) + 1) // 2
-        ctbl = doc.add_table(rows=n_rows, cols=2)
-        ctbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-        ctbl.autofit = False
-        _set_box_borders(ctbl, border_color="CBD5E1", sz=6)
-        for idx, card in enumerate(cards_list):
-            r_i, c_i = divmod(idx, 2)
-            row = ctbl.rows[r_i]
-            row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
-            cell = row.cells[c_i]
-            cell.width = Cm(8.7)
-            tone = str(card.get("tone") or "navy")
-            accent_hex, _ = _TONE_STYLE.get(tone, (_NAVY, _LIGHT_BG))
-            _set_cell_borders(
-                cell,
-                top=(accent_hex, 12),
-                left=("CBD5E1", 4),
-                right=("CBD5E1", 4),
-                bottom=("CBD5E1", 4),
-            )
-            _set_shading(cell, "FFFFFF")
-            _set_margins(cell, top=80, bottom=80, left=100, right=96)
-            ptag = cell.paragraphs[0]
-            ptag.paragraph_format.space_before = Pt(0)
-            ptag.paragraph_format.space_after = Pt(3)
-            _style_run(ptag.add_run(f"【{_clean_text(card.get('tag'), '核心研判')}】 "), size=8.4, bold=True, color=accent_hex)
-            _style_run(ptag.add_run(_clean_text(card.get("title"), "-")), size=9.0, bold=True, color=_INK)
-            body_txt = _clean_text(card.get("body"), "-")
-            if len(body_txt) > 210:
-                body_txt = body_txt[:209].rstrip("，、；") + "…"
-            pbody = cell.add_paragraph()
-            pbody.paragraph_format.space_before = Pt(0)
-            pbody.paragraph_format.space_after = Pt(0)
-            _add_highlighted_runs(pbody, body_txt, base_size=8.3, base_color=_SLATE)
-        if len(cards_list) % 2 == 1:
-            empty_c = ctbl.rows[n_rows - 1].cells[1]
-            empty_c.width = Cm(8.7)
-            _set_shading(empty_c, _PANEL_BG)
-            empty_c.paragraphs[0].paragraph_format.space_after = Pt(0)
+    _add_data_insights_block(doc, payload)
 
     sp3 = doc.add_paragraph()
     sp3.paragraph_format.space_before = Pt(0)
-    sp3.paragraph_format.space_after = Pt(8)
+    sp3.paragraph_format.space_after = Pt(6)
 
     p_toc = doc.add_paragraph()
     p_toc.paragraph_format.space_before = Pt(2)
     p_toc.paragraph_format.space_after = Pt(5)
     p_toc.paragraph_format.keep_with_next = True
-    _style_run(p_toc.add_run("报告章节目录"), size=10.8, bold=True, color=_NAVY)
+    _style_run(p_toc.add_run("报告章节目录"), size=10.5, bold=True, color=_NAVY)
 
-    labeled_toc = [f"{_CN_NUMS[i]}、{t}" for i, t in enumerate(toc_titles[:10])]
+    labeled_toc: List[str] = []
+    chap_i = 0
+    for t in toc_titles[:12]:
+        if str(t).startswith("附录"):
+            labeled_toc.append(str(t))
+        else:
+            lbl_num = _CN_NUMS[chap_i] if chap_i < len(_CN_NUMS) else str(chap_i + 1)
+            labeled_toc.append(f"{lbl_num}、{t}")
+            chap_i += 1
     half = (len(labeled_toc) + 1) // 2
     toc_tbl = doc.add_table(rows=half, cols=2)
     toc_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -875,7 +867,7 @@ def _add_executive_summary_page(
     _style_run(sp4.add_run("阅读提示："), size=8.3, bold=True, color=_NAVY)
     _style_run(
         sp4.add_run(
-            f"本专报针对「{subject_name}」（预警状态：{_clean_text(alert_level, '-')}）编撰，完整保留全部高清情感、月度走势与媒体分布图谱及负面明细清单，可直接用于公关危机应对与风控会商。"
+            f"本专报针对「{subject_name}」（预警状态：{_clean_text(alert_level, '-')}）编撰，汇总情感分类、月度走势、报道来源和负面报道样本，供核查报道来源与公开记录。"
         ),
         size=8.3,
         color=_MUTED,
@@ -938,18 +930,17 @@ def build_news_crisis_docx(
         ("负面舆情单列计数", f"{counts.get('neg', 0)} 条", f"正面 {counts.get('pos', 0)} · 中性 {counts.get('neu', 0)}"),
         ("负面转载放大倍数", str(fk.get("reprint_amplification", "-")), f"负面聚类 {fk.get('neg_clusters', 0)} 组"),
         ("月度危机拐点", f"{fk.get('spike_months', 0)} 个月", f"首敏感议题：{fk.get('top_sensitive_topic', '-')}"),
-        ("司法/监管实锤核验" if deep_on else "媒体覆盖来源", _clean_text(corr.get("verdict"), "-") if deep_on else f"{len(model.get('news_sources') or [])} 家", "舆情与司法实锤对照" if deep_on else "样本监测覆盖媒体数"),
+        ("司法/监管公开记录核对" if deep_on else "媒体覆盖来源", _clean_text(corr.get("verdict"), "-") if deep_on else f"{len(model.get('news_sources') or [])} 家", "舆情与司法公开记录对照" if deep_on else "样本监测覆盖媒体数"),
     ]
 
     toc_titles = [
-        "口径与边界及数据问题处理",
         "负面声量严守与情感走势图谱",
         "负面舆情优先核查与敏感议题拆解",
         "传播渠道、共现关联实体与应对口径",
     ]
     if deep_on:
-        toc_titles.append("司法与监管实锤交叉核验")
-    toc_titles.append("指标口径与专业术语注释")
+        toc_titles.append("司法与监管公开记录对照（当前存续/近12月 vs 历史已结）")
+    toc_titles.extend(["附录一：口径与边界", "附录二：指标口径与专业术语注释"])
 
     doc = docx.Document()
     sec_cover = doc.sections[0]
@@ -1000,6 +991,7 @@ def build_news_crisis_docx(
     ftr_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     _style_run(ftr_p.add_run(f"企业舆情监测与危机应对专报 ｜ {subject_name} ｜ 生成日期：{gen_date}"), size=7.8, color=_MUTED)
 
+    neg_n = int(counts.get("neg") or 0)
     _add_executive_summary_page(
         doc,
         subject_name=subject_name,
@@ -1007,6 +999,16 @@ def build_news_crisis_docx(
         exec_cards=exec_cards,
         toc_titles=toc_titles,
         alert_level=alert_level,
+        payload=payload,
+        verdict_callout=(
+            f"预警判定：{alert_level}  ｜  负面舆情单列计数：{neg_n} 条",
+            [
+                "严守负面声量底线：绝不使用正面舆情数量净额抵消或平滑负面声誉记录。",
+                *(list(model.get("disclosures") or [])[:2]),
+            ],
+            _RED_BG if neg_n > 0 else _LIGHT_BG,
+            "DC2626" if neg_n > 0 else _NAVY,
+        ),
     )
 
     sec_idx = 0
@@ -1028,39 +1030,8 @@ def build_news_crisis_docx(
         fig_idx += 1
         _add_figure_block(doc, f"图 {fig_idx}：{t}", png_by_key[k], width_cm=16.2, caption_note=caption_note)
 
-    # Section 1: 口径与边界及数据问题处理
-    _sec("口径与边界及数据问题处理", "明确监测数据范围、公开媒体参考依据与同题转载归并处理方式。")
-    neg_n = int(counts.get("neg") or 0)
-    _add_callout(
-        doc,
-        f"预警判定：{alert_level}  ｜  负面舆情单列计数：{neg_n} 条",
-        [
-            "严守负面声量底线：绝不使用正面舆情数量净额抵消或平滑负面声誉记录。",
-            *(list(model.get("disclosures") or [])[:2]),
-        ],
-        bg_hex=_RED_BG if neg_n > 0 else _LIGHT_BG,
-        border_hex="DC2626" if neg_n > 0 else _NAVY,
-    )
-    _add_styled_table(
-        doc,
-        ["口径与边界维度", "说明"],
-        [
-            ["数据范围", caliber_obj.get("data_scope", "-")],
-            ["参考依据", caliber_obj.get("reference_basis", "-")],
-            ["需要注意的点", caliber_obj.get("attention_text", "-")],
-        ],
-        [3.4, 14.0],
-        highlight_cols={1},
-    )
-    _add_sub_heading(doc, "数据问题发现以及处理方式")
-    hyg_rows = [
-        [it.get("问题类型", "数据核查"), it.get("发现情况", "-"), it.get("处理方式", "-")]
-        for it in (hyg_obj.get("findings") or [])
-    ]
-    _add_styled_table(doc, ["核查项", "发现情况", "处理方式"], hyg_rows, [3.2, 7.1, 7.1], highlight_cols={1, 2})
-
-    # Section 2: 负面声量严守与情感走势图谱
-    _sec("负面声量严守与情感走势图谱", "负面原值严格单列统计，并结合月度走势与情感构成定位声誉波动拐点。")
+    # Section 1: 负面声量严守与情感走势图谱
+    _sec("负面声量严守与情感走势图谱", "负面报道数单独统计统计，并结合月度走势与情感构成定位声誉波动拐点。")
     overview_rows = [[k["label"], k["value"], k["hint"]] for k in (model.get("kpis") or [])]
     overview_rows.append([
         "负面转载放大 / 危机拐点",
@@ -1068,7 +1039,7 @@ def build_news_crisis_docx(
         f"首敏感议题：{fk.get('top_sensitive_topic', '-')}；{(forensics.get('volatility') or {}).get('status', '')}",
     ])
     if deep_on:
-        overview_rows.append(["司法/监管实锤核验", corr.get("verdict", "-"), corr.get("summary", "")])
+        overview_rows.append(["司法/监管公开记录核对", corr.get("verdict", "-"), corr.get("summary", "")])
     _add_styled_table(doc, ["监控指标", "当前值", "口径与边界备注"], overview_rows, [4.2, 3.6, 9.6], highlight_cols={1, 2})
 
     _embed_chart(_find_chart(["情感构成", "情感"]), "说明：各类情感原值分别统计，正面声量不与负面声量做净额抵消。")
@@ -1098,8 +1069,8 @@ def build_news_crisis_docx(
         )
 
     # Section 4: 传播渠道、共现关联实体与应对口径
-    _sec("传播渠道、共现关联实体与应对口径", "共现不等于控股/供应证实，同题转载需追溯首发媒体。")
-    _embed_chart(_find_chart(["媒体来源", "覆盖度"]), "说明：识别高频报道与扩散传播渠道，辅助精准媒体沟通与澄清。")
+    _sec("传播渠道、共现关联实体与应对口径", "报道同时提到的企业宜分别核对其角色。转载报道可追溯至首发来源。")
+    _embed_chart(_find_chart(["媒体来源", "覆盖度"]), "列示样本中发布报道较多的媒体来源。")
     for key, title, _, _ in extracted_charts:
         if key not in placed_chart_keys:
             placed_chart_keys.add(key)
@@ -1114,23 +1085,50 @@ def build_news_crisis_docx(
         empty_note="当前样本未生成额外结构化洞察条目。",
     )
 
-    # Section 5 (Opt-in): 司法与监管实锤交叉核验
+    # Section 5 (Opt-in): 司法与监管公开记录对照
     if deep_on:
+        dual = corr.get("risk_dual_track") or payload.get("risk_dual_track") or {}
         _sec(
-            "司法与监管实锤交叉核验（舆论噪音 vs 司法实锤）",
+            "司法与监管公开记录对照（当前存续/近12月 vs 历史已结）",
             f"核验结论：{_clean_text(corr.get('verdict'), '-')} — {_clean_text(corr.get('summary'), '')}",
         )
+        if isinstance(dual, Mapping) and (dual.get("current_items") or dual.get("historical_items")):
+            cur_list = list(dual.get("current_items") or [])
+            hist_list = list(dual.get("historical_items") or [])
+            _add_callout(
+                doc,
+                f"司法与监管记录（统计起始日：{_clean_text(dual.get('cutoff_date'), '-')} ｜ {_clean_text(dual.get('verdict'), '-')}）",
+                [
+                    "当前存续 / 近12个月新增风险：" + ("；".join(str(x.get("label") or "") for x in cur_list[:5]) or "未检出当前在列或近12个月新增实质风险"),
+                    "历史已结 / 12个月前风险：" + ("；".join(str(x.get("label") or "") for x in hist_list[:5]) or "未检出12个月前历史风险记录"),
+                ],
+                bg_hex=_RED_BG if any(x.get("severity") == "high" for x in cur_list) else _LIGHT_BG,
+                border_hex="DC2626" if any(x.get("severity") == "high" for x in cur_list) else _NAVY,
+            )
         _add_styled_table(
             doc,
-            ["风控核验维度", "司法与监管检出事实", "与舆情侧交叉比对"],
+            ["公开记录类型", "司法与监管检出事实", "与舆情侧交叉比对"],
             [[m["dimension"], m["risk_fact"], m["news_cross_check"]] for m in (corr.get("matrix") or [])],
             [4.2, 6.4, 6.8],
             highlight_cols={1, 2},
             empty_note="已完成司法与监管交叉核验，暂未检出对照记录。",
         )
 
-    # Last Section: 指标口径与专业术语注释
-    _sec("指标口径与专业术语注释", "对本专报涉及的舆情统计口径、去重归并及核验逻辑做统一说明。")
+    # Bottom Appendices: ONLY 口径与边界 + 指标口径与专业术语注释
+    _add_section_heading(doc, "附录一：口径与边界", "明确监测数据范围、公开媒体参考依据与阅读使用边界。")
+    _add_styled_table(
+        doc,
+        ["口径与边界维度", "说明"],
+        [
+            ["数据范围", caliber_obj.get("data_scope", "-")],
+            ["参考依据", caliber_obj.get("reference_basis", "-")],
+            ["需要注意的点", caliber_obj.get("attention_text", "-")],
+        ],
+        [3.4, 14.0],
+        highlight_cols={1},
+    )
+
+    _add_section_heading(doc, "附录二：指标口径与专业术语注释", "对本专报涉及的舆情统计口径、去重归并及核验逻辑做统一说明。")
     _add_styled_table(
         doc,
         ["专业术语", "口径定义与业务解读"],

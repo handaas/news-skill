@@ -13,7 +13,12 @@ from openpyxl.utils import get_column_letter
 
 from news_crisis_model import build_news_crisis_model
 from news_forensics import build_news_forensics
-from v2_visual_kit import sanitize_scope_copy
+from v2_visual_kit import (
+    DOMAIN_GLOSSARY,
+    _extract_caliber,
+    _extract_hygiene_summary,
+    sanitize_scope_copy,
+)
 
 
 _NAVY_FILL = PatternFill("solid", fgColor="FF0B3768")
@@ -90,7 +95,7 @@ def _table(
     for r_i, row in enumerate(rows):
         zebra = r_i % 2 == 1
         max_ln = 1
-        is_neg = any(isinstance(v, str) and any(tok in v for tok in ("负面", "消极", "实锤共振", "危机拐点")) for v in row)
+        is_neg = any(isinstance(v, str) and any(tok in v for tok in ("负面", "消极", "同期有公开记录", "危机拐点")) for v in row)
         for c_i, val in enumerate(row, start=1):
             cell = ws.cell(cur, c_i, val if val not in (None, "") else "-")
             cell.fill = _RED_FILL if is_neg else (_ZEBRA_FILL if zebra else _WHITE_FILL)
@@ -130,14 +135,14 @@ def build_news_workbook(payload: Mapping[str, Any], output_path: str | pathlib.P
     ws1.title = "舆情监控总览"
     sub1 = f"预警判定：{model['alert_level']} | 生成时间：{model['generated_at']}" + (f" | 质检：{hygiene_text}" if hygiene_text else "")
     r = _banner(ws1, 3, f"{model['subject_name']} · 舆情声誉监控与预警总览", sub1)
-    ws1.cell(r, 1, "一、关键情感计数与核心核验指标（负面原值严格单列）").font = _SEC_FONT
+    ws1.cell(r, 1, "一、关键情感计数与核心核验指标（负面报道数单独统计）").font = _SEC_FONT
     fk = forensics.get("summary_kpis") or {}
     kpi_rows = [[k["label"], k["value"], k["hint"]] for k in model["kpis"]]
     kpi_rows.append(["负面转载放大倍数", fk.get("reprint_amplification", "-"), f"负面主题聚类 {fk.get('neg_clusters', 0)} 组，首敏感议题：{fk.get('top_sensitive_topic', '-')}"])
     kpi_rows.append(["月度危机拐点", f"{fk.get('spike_months', 0)} 个月", (forensics.get("volatility") or {}).get("status", "-")])
     if deep_on:
         corr = forensics.get("risk_corroboration") or {}
-        kpi_rows.append(["司法/监管实锤核验", corr.get("verdict", "-"), corr.get("summary", "司法与监管实锤核验")])
+        kpi_rows.append(["司法/监管公开记录核对", corr.get("verdict", "-"), corr.get("summary", "司法与监管记录核查")])
     r = _table(ws1, r + 1, ["指标名称", "当前值", "口径说明"], kpi_rows, [24, 24, 58], wrap_cols={3})
     ws1.cell(r, 1, "二、公关边界与洞察依据").font = _SEC_FONT
     _table(
@@ -194,36 +199,94 @@ def build_news_workbook(payload: Mapping[str, Any], output_path: str | pathlib.P
     )
     ws3.freeze_panes = "A5"
 
-    # Sheet 4 (Opt-in): 司法监管实锤核验 — skipped completely when --no-deep-probe
+    # Sheet 4 (Opt-in): 司法与监管记录核查 — skipped completely when --no-deep-probe
     if deep_on:
-        ws4 = wb.create_sheet("司法监管实锤核验")
+        ws4 = wb.create_sheet("司法与监管记录核查")
         corr = forensics.get("risk_corroboration") or {}
+        dual = corr.get("risk_dual_track") or payload.get("risk_dual_track") or {}
         r4 = _banner(
             ws4,
-            3,
-            f"{model['subject_name']} · 司法与监管实锤核验（舆论噪音 vs 司法/监管实锤）",
-            f"核验结论：{corr.get('verdict', '-')} ｜ {sanitize_scope_copy(corr.get('summary', ''))}",
+            4,
+            f"{model['subject_name']} · 司法与监管记录核查（当前存续/近12月 vs 历史已结）",
+            f"核验结论：{corr.get('verdict', '-')} ｜ 窗口切分点：{dual.get('cutoff_date', '-')} ｜ {sanitize_scope_copy(corr.get('summary', ''))}",
         )
-        m_rows = [[x["dimension"], x["risk_fact"], x["news_cross_check"]] for x in (corr.get("matrix") or [])]
+        m_rows = [[x["dimension"], x["risk_fact"], x["news_cross_check"], "核验完成"] for x in (corr.get("matrix") or [])]
         r4 = _table(
             ws4, r4,
-            ["风控核验维度", "司法与监管检出事实", "与舆情侧交叉比对"],
+            ["公开记录类型", "司法与监管检出事实", "与舆情侧交叉比对", "状态"],
             m_rows,
-            [28, 44, 48],
+            [28, 42, 42, 14],
             wrap_cols={2, 3},
+            center_cols={4},
             empty_msg="已完成司法与监管交叉核验，暂未检出对照记录。",
         )
-        probe_obj = corr.get("probe") or {}
-        pen_samples = list(probe_obj.get("penalties_samples") or [])
-        anom_samples = list(probe_obj.get("anomalies_samples") or [])
-        if pen_samples or anom_samples:
-            ws4.cell(r4, 1, "检出行政处罚与经营异常样本").font = _SEC_FONT
-            s_rows = (
-                [["行政处罚", p.get("date"), f"{p.get('authority', '-')}：{p.get('content', '-')}"] for p in pen_samples]
-                + [["经营异常", a.get("date"), f"{a.get('authority', '-')}：{a.get('reason', '-')}（{'已移出' if a.get('removed') else '在列'}）"] for a in anom_samples]
+        cur_items = list(dual.get("current_items") or []) if isinstance(dual, Mapping) else []
+        hist_items = list(dual.get("historical_items") or []) if isinstance(dual, Mapping) else []
+        if cur_items or hist_items:
+            ws4.cell(r4, 1, "风险时效分层清单（当前存续/近12个月 vs 历史已结）").font = _SEC_FONT
+            dual_rows = (
+                [["当前存续/近12月", x.get("category", "-"), x.get("count", 0), x.get("label", "-")] for x in cur_items]
+                + [["历史已结(>12月)", x.get("category", "-"), x.get("count", 0), x.get("label", "-")] for x in hist_items]
             )
-            _table(ws4, r4 + 1, ["记录类型", "日期", "机关与事由摘要"], s_rows, [18, 16, 72], wrap_cols={3}, center_cols={1, 2})
+            r4 = _table(ws4, r4 + 1, ["时效分层", "风险类别", "计数", "事实摘要"], dual_rows, [20, 24, 12, 62], wrap_cols={4}, center_cols={1, 3})
+
+        probe_obj = corr.get("probe") or {}
+        dsamp = probe_obj.get("dual_samples") or {}
+        s_rows = []
+        for s in (dsamp.get("enforcement_current") or []):
+            s_rows.append(["当前/近12月", "被执行人", s.get("date", "-"), f"案号：{s.get('case_no', '-')}"])
+        for s in (dsamp.get("penalties_current") or []):
+            s_rows.append(["当前/近12月", "行政处罚", s.get("date", "-"), f"{s.get('authority', '-')}：{s.get('content', '-')}"])
+        for s in (dsamp.get("anomalies_current") or []):
+            s_rows.append(["当前在列/近12月", "经营异常", s.get("date", "-"), f"{s.get('authority', '-')}：{s.get('reason', '-')}"])
+        for s in (dsamp.get("judgment_current") or [])[:6]:
+            s_rows.append(["近12月涉诉", "裁判文书", s.get("date", "-"), f"案号：{s.get('case_no', '-')}"])
+        for s in (dsamp.get("penalties_historical") or []):
+            s_rows.append(["历史>12月", "历史行政处罚", s.get("date", "-"), f"{s.get('authority', '-')}：{s.get('content', '-')}"])
+        for s in (dsamp.get("anomalies_historical") or []):
+            s_rows.append(["历史已移出", "历史经营异常", s.get("date", "-"), f"{s.get('authority', '-')}：{s.get('reason', '-')}（移出：{s.get('remove_date', '-')}）"])
+        for s in (dsamp.get("enforcement_historical") or [])[:6]:
+            s_rows.append(["历史>12月", "历史被执行人", s.get("date", "-"), f"案号：{s.get('case_no', '-')}"])
+        if not s_rows:
+            pen_samples = list(probe_obj.get("penalties_samples") or [])
+            anom_samples = list(probe_obj.get("anomalies_samples") or [])
+            s_rows = (
+                [[p.get("bucket", "-"), "行政处罚", p.get("date"), f"{p.get('authority', '-')}：{p.get('content', '-')}"] for p in pen_samples]
+                + [[a.get("bucket", "-"), "经营异常", a.get("date"), f"{a.get('authority', '-')}：{a.get('reason', '-')}（{'已移出' if a.get('removed') else '在列'}）"] for a in anom_samples]
+            )
+        if s_rows:
+            ws4.cell(r4, 1, "司法与监管代表证据样本（按时效分层排序）").font = _SEC_FONT
+            _table(ws4, r4 + 1, ["时效分层", "记录类型", "日期", "案号 / 机关与事由摘要"], s_rows, [18, 18, 14, 68], wrap_cols={4}, center_cols={1, 2, 3})
         ws4.freeze_panes = "A5"
+
+    # Sheet 5: 口径边界与术语注释
+    ws5 = wb.create_sheet("口径边界与术语注释")
+    cal_obj = _extract_caliber(payload)
+    hyg_obj = _extract_hygiene_summary(payload)
+    r5 = _banner(ws5, 3, f"{model['subject_name']} · 口径与边界、数据问题处理及术语注释", "统一披露统计口径、清洗记录与专业术语定义")
+    ws5.cell(r5, 1, "一、口径与边界").font = _SEC_FONT
+    r5 = _table(
+        ws5, r5 + 1,
+        ["口径维度", "口径说明", "备注"],
+        [
+            ["数据范围", cal_obj.get("data_scope", "-"), "全量统计与分页抽样分层展示"],
+            ["参考依据", cal_obj.get("reference_basis", "-"), "公开商业与政务及新闻媒体渠道"],
+            ["需要注意的点", cal_obj.get("attention_text", "-"), "请结合原文链接与时效分层核对"],
+        ],
+        [20, 72, 26],
+        wrap_cols={2, 3},
+    )
+    ws5.cell(r5, 1, "二、数据问题发现以及处理方式").font = _SEC_FONT
+    r5 = _table(
+        ws5, r5 + 1,
+        ["核查项", "发现情况", "处理方式"],
+        [[it.get("问题类型", "数据核查"), it.get("发现情况", "-"), it.get("处理方式", "-")] for it in (hyg_obj.get("findings") or [])],
+        [24, 48, 48],
+        wrap_cols={2, 3},
+    )
+    ws5.cell(r5, 1, "三、指标口径与专业术语注释").font = _SEC_FONT
+    _table(ws5, r5 + 1, ["专业术语", "口径定义与业务解读", "适用场景"], [[t, d, "舆情与声誉监测"] for t, d in DOMAIN_GLOSSARY], [26, 72, 20], wrap_cols={2})
+    ws5.freeze_panes = "A5"
 
     out = pathlib.Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)

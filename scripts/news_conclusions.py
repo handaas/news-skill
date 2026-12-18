@@ -248,13 +248,19 @@ def _extract_findings(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
     rc = f.get("risk_corroboration") or {}
     if f.get("deep_probe_enabled") and isinstance(rc, Mapping) and rc:
         conf, cs = _detail_conf(0, gate, is_l4=True)
-        headline = f"{rc.get('verdict', '司法交叉核验')}：{str(rc.get('summary') or '')[:120]}"
+        dual = rc.get("risk_dual_track") or report.get("risk_dual_track") or {}
+        cur_cnt = int(dual.get("current_count") or 0) if isinstance(dual, Mapping) else 0
+        hist_cnt = int(dual.get("historical_count") or 0) if isinstance(dual, Mapping) else 0
+        dual_tag = f"（时效分层：当前存续/近12月 {cur_cnt} 项 vs 历史已结 {hist_cnt} 项）" if isinstance(dual, Mapping) and (cur_cnt or hist_cnt) else ""
+        summary_full = str(rc.get("summary") or "").strip().rstrip("。")
+        headline = f"{rc.get('verdict', '司法交叉核验')}{dual_tag}：{summary_full}"
+        has_cur_red = bool(rc.get("current_redline_hits"))
         out.append(_mk(
-            "高关注" if any(k in headline for k in ("实锤", "共振", "高")) else "中关注",
-            conf, cs, "司法监管实锤交叉核验",
+            "高关注" if (has_cur_red or any(k in str(rc.get("verdict") or "") for k in ("有负面报道，也查到当前", "查到当前或近期公开记录", "高危"))) else "中关注",
+            conf, cs, "司法监管记录与时效分层核验",
             headline,
-            "交叉比对企业司法与监管公开记录，核对负面舆情是否伴随真实失信/限高/行政处罚记录",
-            "对有司法实锤支撑的舆情立即升级风控处置，对无司法记录的纯情绪噪音按公关口径分级应对",
+            "严格区分当前存续/近12个月新增风险与12个月前/已移出历史记录，分别列示报道和失信、限高、执行或行政处罚记录",
+            "核对报道与公开记录的当事方、案号或文书编号、日期，再决定要跟进的具体事项",
         ))
     return out
 
@@ -270,5 +276,5 @@ def synthesize_news_conclusions(report: Dict[str, Any]) -> Dict[str, Any]:
         report,
         "news_forensics",
         findings,
-        consolidated_limit_note="所有口径局限与样本边界已统一收口至本附录，结论严格基于已返回客观数据与标注置信度。",
+        consolidated_limit_note="附录列出报道样本、公开来源及统计时段。",
     )

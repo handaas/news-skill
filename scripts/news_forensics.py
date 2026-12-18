@@ -8,7 +8,7 @@ L3 (0 extra MCP calls):
 
 L4 (optional cross-MCP probe via news_cross_probe.py):
   - Corroborate negative media headlines against enterprise-risk MCP judicial/regulatory records
-    (舆论噪音 vs 司法/监管实锤).
+    (舆论噪音 vs 司法/监管记录).
 """
 from __future__ import annotations
 
@@ -56,20 +56,26 @@ def _norm_title(title: str) -> str:
 
 
 def _build_dry_run_risk_probe(enterprise: str) -> Dict[str, Any]:
-    return {
-        "enterprise": enterprise,
-        "probed": True,
-        "risk_score": "82",
-        "risk_level": "中低风险（样例）",
-        "judicial": {"enforcement": 0, "dishonest": 0, "limited": 0, "hearings": 2, "judgements": 4},
-        "penalties_count": 1,
-        "penalties_samples": [
-            {"date": "2025-11-12", "authority": "市市场监督管理局", "content": "广告宣传用语不规范行政处罚（样例）"}
-        ],
-        "anomalies_count": 0,
-        "anomalies_samples": [],
-        "errors": [],
-    }
+    try:
+        from news_cross_probe import build_dry_run_risk_probe
+        return build_dry_run_risk_probe(enterprise)
+    except Exception:
+        return {
+            "enterprise": enterprise,
+            "probed": True,
+            "judicial": {"enforcement": 2, "dishonest": 0, "limited": 0, "hearings": 2, "judgements": 4, "court_announcements": 2},
+            "penalties_count": 1,
+            "penalties_samples": [
+                {"date": "2025-07-01", "authority": "市市场监督管理局", "content": "广告宣传用语不规范行政处罚（样例）", "bucket": "历史>12月"}
+            ],
+            "anomalies_count": 1,
+            "anomalies_samples": [
+                {"date": "2024-11-01", "remove_date": "2025-07-01", "authority": "市市场监督管理局", "reason": "登记住所无法联系（样例）", "removed": True, "bucket": "历史已移出"}
+            ],
+            "risk_dual_track": {},
+            "dual_samples": {},
+            "errors": [],
+        }
 
 
 def _build_corroboration(
@@ -83,50 +89,132 @@ def _build_corroboration(
     ex = int(jud.get("enforcement") or 0)
     kt = int(jud.get("hearings") or 0)
     ws = int(jud.get("judgements") or 0)
+    ca = int(jud.get("court_announcements") or 0)
     pen = int(probe.get("penalties_count") or 0)
     anom = int(probe.get("anomalies_count") or 0)
 
-    hard_hits: List[str] = []
-    if sx:
-        hard_hits.append(f"失信被执行人 {sx} 条")
-    if xg:
-        hard_hits.append(f"限制高消费 {xg} 条")
-    if ex:
-        hard_hits.append(f"被执行人 {ex} 条")
-    if pen:
-        hard_hits.append(f"行政处罚 {pen} 条")
-    if anom:
-        hard_hits.append(f"经营异常 {anom} 条")
-    if kt or ws:
-        hard_hits.append(f"开庭 {kt} / 裁判文书 {ws} 条")
+    dual = probe.get("risk_dual_track") if isinstance(probe.get("risk_dual_track"), Mapping) else {}
+    dims = dual.get("dimensions") if isinstance(dual.get("dimensions"), Mapping) else {}
+    enf_d = dims.get("enforcement") or {}
+    jd_d = dims.get("judgments") or {}
+    kt_d = dims.get("court_hearings") or {}
+    ca_d = dims.get("court_announcements") or {}
+    pen_d = dims.get("penalties") or {}
+    anom_d = dims.get("anomalies") or {}
 
-    if sx or xg or ex or pen or anom:
+    enf_cur = int(enf_d.get("current") or 0)
+    enf_hist = int(enf_d.get("historical") or (ex if not enf_d else 0))
+    jd_cur = int(jd_d.get("current") or 0)
+    kt_cur = int(kt_d.get("current") or 0)
+    ca_cur = int(ca_d.get("current") or 0)
+    pen_cur = int(pen_d.get("current") or 0)
+    pen_hist = int(pen_d.get("historical") or (pen if not pen_d else 0))
+    anom_cur = int(anom_d.get("current") or 0)
+    anom_active = int(anom_d.get("active_in_list") or 0)
+    anom_hist = int(anom_d.get("historical") or (anom if not anom_d else 0))
+
+    cur_redline_hits: List[str] = []
+    if sx:
+        cur_redline_hits.append(f"当前失信被执行人 {sx} 条")
+    if xg:
+        cur_redline_hits.append(f"当前限制高消费 {xg} 条")
+    if enf_cur:
+        cur_redline_hits.append(f"近12月新增被执行 {enf_cur} 条（最新 {enf_d.get('latest_current') or '-'}，累计 {ex} 条）")
+    if pen_cur:
+        cur_redline_hits.append(f"近12月行政处罚 {pen_cur} 条")
+    if anom_cur:
+        cur_redline_hits.append(f"当前在列/近12月经营异常 {anom_cur} 条（未移出 {anom_active} 条）")
+
+    cur_lit_hits: List[str] = []
+    if kt_cur:
+        cur_lit_hits.append(f"近12月/当年案号开庭 {kt_cur} 条（累计 {kt}）")
+    if jd_cur:
+        cur_lit_hits.append(f"近12月裁判文书 {jd_cur} 份（累计 {ws}）")
+    if ca_cur:
+        cur_lit_hits.append(f"近12月法院公告 {ca_cur} 条（累计 {ca}）")
+
+    hist_only_hits: List[str] = []
+    if enf_hist and not enf_cur:
+        hist_only_hits.append(f"12个月前历史被执行 {enf_hist} 条（历史最新 {enf_d.get('latest_historical') or '-'}）")
+    if pen_hist and not pen_cur:
+        hist_only_hits.append(f"12个月前历史行政处罚 {pen_hist} 条（历史最新 {pen_d.get('latest_historical') or '-'}）")
+    if anom_hist and not anom_cur:
+        hist_only_hits.append(f"历史已移出经营异常 {anom_hist} 条")
+
+    hard_hits = cur_redline_hits + cur_lit_hits + hist_only_hits
+
+    if cur_redline_hits:
         if neg_count > 0:
-            verdict = "司法/监管实锤共振"
-            note = f"负面舆情与司法/监管维度检出的硬性风险记录（{'、'.join(hard_hits)}）存在交集，建议法务与公关联动核验具体案号与整改状态。"
+            verdict = "有负面报道，也查到当前或近期司法与监管记录"
+            note = (
+                f"报道样本中有 {neg_count} 篇独立负面报道。该企业另有当前或近期公开记录（{'、'.join(cur_redline_hits)}）。"
+                "是否涉及同一事项，需核对案号或文书编号、当事方及日期。"
+            )
         else:
-            verdict = "静默风险（舆情低但风控有实锤）"
-            note = f"当前媒体负面样本较少，但风控侧已检出 {'、'.join(hard_hits)}，存在潜在舆情发酵隐患。"
-    elif kt or ws:
-        verdict = "涉诉线索待核验"
-        note = f"风控侧检出普通诉讼程序记录（开庭 {kt} / 裁判文书 {ws}），暂未见失信/限高/行政处罚红线。"
+            verdict = "未检出独立负面报道，但查到当前或近期公开记录"
+            note = f"本次样本未见独立负面报道。该企业另有当前或近期公开记录（{'、'.join(cur_redline_hits)}）。"
+    elif cur_lit_hits:
+        hist_suffix = f"；历史层面存在 {'、'.join(hist_only_hits)}，但近12个月无新增执行或处罚记录" if hist_only_hits else "，失信/限高/近12月被执行/行政处罚/经营异常均为 0"
+        verdict = "近12个月查到一般涉诉记录"
+        note = f"公开司法侧存在近12月常规涉诉动态（{'、'.join(cur_lit_hits)}）{hist_suffix}；需结合原被告角色与具体案由核验，不宜直接等同于违约失信。"
+    elif hist_only_hits or (kt or ws or ca):
+        verdict = "本次只查到历史记录"
+        note = (
+            f"本次仅查到历史司法或监管记录（{'、'.join(hist_only_hits) or f'历史涉诉开庭 {kt} / 文书 {ws}'}）；"
+            "近期负面报道可能涉及市场波动或历史事项，请核对首发时间与事实状态。"
+        )
     elif neg_count > 0:
-        verdict = "偏舆论噪音（暂未检出司法/行政实锤）"
-        note = "存在负面报道样本，但司法与监管维度暂未检出被执行、失信、限高、行政处罚或经营异常记录；需人工核对原文判断是否为市场争议或自媒体放大。"
+        verdict = "有负面报道，暂未查到同类公开记录"
+        note = "存在负面报道样本，但公开司法与监管维度均未检出被执行、失信、限高、行政处罚或经营异常记录；可核对报道原文及所涉当事方。"
     else:
-        verdict = "舆情与风控均未见红线"
-        note = "当前样本内负面舆情与司法/监管维度均未检出重大异常线索。"
+        verdict = "本次样本未见负面报道或所查异常记录"
+        note = "当前样本内负面舆情与司法/监管公开维度均未检出重大异常线索。"
+
+    dual_verdict = str(dual.get("verdict") or verdict)
+    dual_cut = str(dual.get("cutoff_date") or "-")
+    cur_n = int(dual.get("current_count") or len(cur_redline_hits) + len(cur_lit_hits))
+    hist_n = int(dual.get("historical_count") or len(hist_only_hits))
+
+    enf_fact = (
+        f"失信 {sx} / 限高 {xg} / 近12月被执行 {enf_cur} 条（历史>12月 {enf_hist} 条；累计总披露 {ex} 条）"
+        if ex or sx or xg
+        else "失信 0 / 限高 0 / 被执行 0（本次未查到所列记录）"
+    )
+    lit_fact = f"近12月开庭 {kt_cur}（累计 {kt}）/ 近12月文书 {jd_cur}（累计 {ws}）/ 近12月公告 {ca_cur}（累计 {ca}）"
+    reg_fact = (
+        f"行政处罚近12月 {pen_cur} 条（历史 {pen_hist} 条，累计 {pen}）/ 经营异常在列 {anom_cur} 条（历史已移出 {anom_hist} 条，累计 {anom}）"
+    )
 
     matrix = [
-        {"dimension": "上游风控评分 / 等级", "risk_fact": f"{probe.get('risk_score', '-')} / {probe.get('risk_level', '-')}", "news_cross_check": f"负面样本 {neg_count} 篇（单列未平滑）"},
-        {"dimension": "执行红线（失信/限高/被执行）", "risk_fact": f"失信 {sx} / 限高 {xg} / 被执行 {ex}", "news_cross_check": f"司法类负面议题 {topic_neg_counts.get('司法诉讼与执行', 0)} 篇"},
-        {"dimension": "诉讼活跃度（开庭/文书）", "risk_fact": f"开庭 {kt} / 裁判文书 {ws}", "news_cross_check": "需逐案核对原被告角色，不凭媒体标题定责"},
-        {"dimension": "行政处罚与经营异常", "risk_fact": f"行政处罚 {pen} 条 / 经营异常 {anom} 条", "news_cross_check": f"合规/质量类负面议题 {topic_neg_counts.get('环保合规与处罚', 0) + topic_neg_counts.get('质量安全与召回', 0)} 篇"},
+        {
+            "dimension": f"风险时效分层（切分点 {dual_cut}）",
+            "risk_fact": f"当前存续/近12月 {cur_n} 项 ｜ 历史已结 {hist_n} 项 ｜ {dual_verdict}",
+            "news_cross_check": f"去重后独立负面报道 {neg_count} 篇（负面计数原值单列）",
+        },
+        {
+            "dimension": "司法执行（失信、限高、被执行）",
+            "risk_fact": enf_fact,
+            "news_cross_check": f"司法诉讼与执行类负面议题 {topic_neg_counts.get('司法诉讼与执行', 0)} 篇",
+        },
+        {
+            "dimension": "涉诉活跃度（开庭/文书/公告）",
+            "risk_fact": lit_fact,
+            "news_cross_check": "需逐案核对原被告角色（主动维权起诉不等于企业违约）",
+        },
+        {
+            "dimension": "行政监管与经营异常",
+            "risk_fact": reg_fact,
+            "news_cross_check": f"合规/质量类负面议题 {topic_neg_counts.get('环保合规与处罚', 0) + topic_neg_counts.get('质量安全与召回', 0)} 篇",
+        },
     ]
     return {
         "verdict": verdict,
         "summary": note,
         "hard_hits": hard_hits,
+        "current_redline_hits": cur_redline_hits,
+        "current_litigation_hits": cur_lit_hits,
+        "historical_only_hits": hist_only_hits,
+        "risk_dual_track": dict(dual),
         "matrix": matrix,
         "probe": dict(probe),
     }
@@ -254,7 +342,7 @@ def build_news_forensics(
     if not deep_probe_enabled:
         corroboration: Dict[str, Any] = {}
     elif probe_result is not None:
-        corroboration = _build_corroboration(probe_result, neg_unique_titles, topic_neg) if probe_result.get("probed") else {"verdict": "暂未返回风控对照", "summary": "司法与监管对照数据暂未返回，建议稍后复核。", "hard_hits": [], "matrix": [], "probe": dict(probe_result)}
+        corroboration = _build_corroboration(probe_result, neg_unique_titles, topic_neg) if probe_result.get("probed") else {"verdict": "暂未返回公开记录", "summary": "司法与监管对照数据暂未返回，建议稍后复核。", "hard_hits": [], "matrix": [], "probe": dict(probe_result)}
     elif dry_run:
         corroboration = _build_corroboration(_build_dry_run_risk_probe(enterprise), neg_unique_titles, topic_neg)
     else:
