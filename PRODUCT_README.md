@@ -83,6 +83,14 @@
 | 多品牌舆情与声誉底数对标 | Word 专报 + JSON 数据 | 品牌声量与正负比、月度负面波动、共性敏感议题与当前红线 |
 | 负面报道与公开记录对照核查 | Word 专报 + JSON 数据 | 独立负面逐条分级、历史旧闻与噪音剥离、法务核查清单 |
 
+**快速查看示例交付物**（更多说明见 [示例总览](examples/README.md)）：
+
+| 示例场景 | 快速查看 |
+| --- | --- |
+| 比亚迪 vs 小米 vs 宁德时代 多品牌舆情对标分析报告 | [Word](examples/news_compare_ev_brands/多品牌舆情声誉对标专报_比亚迪_vs_小米_vs_宁德时代.docx) · [JSON](examples/news_compare_ev_brands/data.json) · [说明](examples/news_compare_ev_brands/README.md) |
+| 恒大地产集团有限公司 舆情大数据报告 | [Word](examples/news_evergrande/舆情声誉危机应对专报_恒大地产集团有限公司.docx) · [JSON](examples/news_evergrande/data.json) · [说明](examples/news_evergrande/README.md) |
+| 北京碧水源科技股份有限公司 负面舆情实锤核验报告 | [Word](examples/news_verify_bishuiyuan/负面报道与公开记录对照专报_北京碧水源科技股份有限公司.docx) · [JSON](examples/news_verify_bishuiyuan/data.json) · [说明](examples/news_verify_bishuiyuan/README.md) |
+
 ## 💡 使用数据时，请留意
 
 - **负面原值严格单列，不用正面冲抵。** 正面宣传再多也不会抵消实质性负面风险，报告始终原值列示负面条数与占比，防止高总声量稀释风险信号。

@@ -118,15 +118,27 @@ python3 news-skill/scripts/verify_gate.py news-skill/output/news_case
   - 采用独立 A4 报告封面（首页隐藏页眉页脚，采用场景插图）、中文字体使用微软雅黑，语言设为 `zh-CN`、核心 KPI 概览、顶部「数据洞察」、2x 高清嵌入统计图表、双轨核验矩阵、负面清单，以及文末两个附录（`附录一：口径与边界` + `附录二：指标口径与专业术语注释`）。
 - **结构化数据包（`data.json`）**：完整结构化分析数据、`data_insights`、`quality_report` 与 `risk_dual_track`。
 
+### 快速查看示例交付物
+
+全部业务场景示例成品已整理在 [examples/README.md](examples/README.md)，点击下方链接可直接快速查看：
+
+| 示例场景 | 模式 | 快速查看 |
+| --- | --- | --- |
+| 比亚迪 vs 小米 vs 宁德时代 多品牌舆情对标分析报告 | `compare` | [Word](examples/news_compare_ev_brands/多品牌舆情声誉对标专报_比亚迪_vs_小米_vs_宁德时代.docx) · [JSON](examples/news_compare_ev_brands/data.json) · [说明](examples/news_compare_ev_brands/README.md) |
+| 恒大地产集团有限公司 舆情大数据报告 | `enterprise` | [Word](examples/news_evergrande/舆情声誉危机应对专报_恒大地产集团有限公司.docx) · [JSON](examples/news_evergrande/data.json) · [说明](examples/news_evergrande/README.md) |
+| 北京碧水源科技股份有限公司 负面舆情实锤核验报告 | `risk_verify` | [Word](examples/news_verify_bishuiyuan/负面报道与公开记录对照专报_北京碧水源科技股份有限公司.docx) · [JSON](examples/news_verify_bishuiyuan/data.json) · [说明](examples/news_verify_bishuiyuan/README.md) |
+
 ## 目录结构与延伸阅读
 
 ```text
 news-skill/
 ├── README.md                      # 安装、配置与使用指南
+├── PRODUCT_README.md              # 面向业务用户的产品介绍与场景说明
 ├── SKILL.md                       # 智能体使用契约、场景路由与写作规范
 ├── requirements.txt               # 本 Skill 独立运行依赖
 ├── agents/openai.yaml             # 智能体元数据定义
 ├── assets/config.example.json     # 脱敏示例配置
+├── examples/                      # 业务场景示例交付物与说明（见 examples/README.md）
 ├── references/
 │   ├── deliverable-spec.md        # 交付物规格说明
 │   └── mcp-tools-reference.md     # MCP 工具参考 — news-mcp-server
@@ -141,5 +153,7 @@ news-skill/
 ```
 
 - [使用流程、意图路由与执行契约（SKILL.md）](SKILL.md)
+- [产品介绍与业务场景说明（PRODUCT_README.md）](PRODUCT_README.md)
+- [业务场景示例交付物总览（examples/README.md）](examples/README.md)
 - [交付物规格说明（`news-skill`）](references/deliverable-spec.md)
 - [MCP 工具参考 — news-mcp-server](references/mcp-tools-reference.md)
